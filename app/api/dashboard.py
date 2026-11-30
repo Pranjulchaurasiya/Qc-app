@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require
@@ -10,38 +10,42 @@ from app.checklist import BY_NO
 from app.core.database import get_db
 from app.services import alerts, autopilot, pilot
 from app.services import vendor_performance as vendor_performance_report
-from app.models import CheckStatus, Inspection, Role, User
+from app.models import CheckResult, CheckStatus, Inspection, InspectionStatus, PurchaseOrder, Role, User
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
 
 
 @router.get("/summary")
 def summary(db: Session = Depends(get_db), _: User = Depends(require(Role.QC, Role.APPROVER, Role.ADMIN))):
-    inspections = db.scalars(select(Inspection)).all()
-    by_status = Counter(i.status for i in inspections)
-    by_vendor: dict[str, Counter] = defaultdict(Counter)
-    by_po: dict[str, Counter] = defaultdict(Counter)
-    by_article: dict[str, Counter] = defaultdict(Counter)
+    """Counts are done by the database (GROUP BY), so the cost does not grow with the number of inspections
+    loaded into memory: a handful of queries whether there are 10 or 100,000 inspections."""
+    def grouped(column) -> dict[str, Counter]:
+        out: dict[str, Counter] = defaultdict(Counter)
+        rows = db.execute(select(column, Inspection.status, func.count()).join(PurchaseOrder)
+                          .group_by(column, Inspection.status))
+        for key, status, n in rows:
+            out[key][status] = n
+        return out
+
+    by_status = Counter({status: n for status, n in db.execute(
+        select(Inspection.status, func.count()).group_by(Inspection.status))})
     by_check: dict[int, Counter] = defaultdict(Counter)
-    fails_by_check: Counter = Counter()
-    for i in inspections:
-        by_vendor[i.po.vendor_code][i.status] += 1
-        by_po[i.po.po_number][i.status] += 1
-        by_article[i.po.article_number][i.status] += 1
-        for c in i.checks:
-            by_check[c.check_no][c.status] += 1
-            if c.status == CheckStatus.FAIL:
-                fails_by_check[c.check_no] += 1
+    for no, status, n in db.execute(select(CheckResult.check_no, CheckResult.status, func.count())
+                                    .group_by(CheckResult.check_no, CheckResult.status)):
+        by_check[no][status] = n
+    fails = Counter({no: c[CheckStatus.FAIL] for no, c in by_check.items() if c[CheckStatus.FAIL]})
+    auto_approved = db.scalar(select(func.count()).select_from(Inspection).where(
+        Inspection.status == InspectionStatus.PASSED, Inspection.decided_by_id.is_(None),
+        Inspection.decision_note.like(f"{autopilot.AUTO_NOTE}%")))
     return {
-        "total_inspections": len(inspections),
-        "auto_approved": sum(autopilot.is_auto_approved(i) for i in inspections),   # passed by autopilot, not a person
+        "total_inspections": sum(by_status.values()),
+        "auto_approved": auto_approved,   # passed by autopilot, not a person
         "by_status": by_status,
-        "by_vendor": by_vendor,
-        "by_po": by_po,
-        "by_article": by_article,
+        "by_vendor": grouped(PurchaseOrder.vendor_code),
+        "by_po": grouped(PurchaseOrder.po_number),
+        "by_article": grouped(PurchaseOrder.article_number),
         "by_check": [{"check_no": n, "title": BY_NO[n].title, **by_check[n]} for n in sorted(by_check)],
-        "top_failing_checks": [{"check_no": n, "title": BY_NO[n].title, "fails": k}
-                               for n, k in fails_by_check.most_common(10)],
+        "top_failing_checks": [{"check_no": n, "title": BY_NO[n].title, "fails": k} for n, k in fails.most_common(10)],
     }
 
 

@@ -2,12 +2,12 @@ from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt import PyJWTError
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import decode_access_token
-from app.models import Inspection, PurchaseOrder, Role, User
+from app.models import CheckResult, Evidence, Inspection, PurchaseOrder, Role, User
 
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login", auto_error=False)
 
@@ -50,8 +50,20 @@ def get_po_for(db: Session, po_id: int, user: User) -> PurchaseOrder:
     return po
 
 
+def inspection_load(light_evidence: bool = False) -> list:
+    """Load an inspection with its PO and all 20 checks (photos, documents) in a fixed number of queries,
+    instead of one query per check. light_evidence: only photo ids (lists do not need the stored results)."""
+    evidence = selectinload(Inspection.checks).selectinload(CheckResult.evidence)
+    if light_evidence:
+        evidence = evidence.load_only(Evidence.id, Evidence.check_result_id)
+    return [selectinload(Inspection.po).selectinload(PurchaseOrder.suppliers),
+            selectinload(Inspection.po).selectinload(PurchaseOrder.shipments),
+            evidence,
+            selectinload(Inspection.checks).selectinload(CheckResult.documents)]
+
+
 def get_inspection_for(db: Session, insp_id: int, user: User) -> Inspection:
-    insp = db.get(Inspection, insp_id)
+    insp = db.get(Inspection, insp_id, options=inspection_load())
     if not insp or (user.role == Role.VENDOR and insp.po.vendor_code != user.vendor_code):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Inspection not found")
     return insp
