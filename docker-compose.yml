@@ -1,0 +1,35 @@
+# API + live-agent service from one image.
+#   docker compose up --build
+# Settings come from .env (copy .env.example). For Supabase / PostgreSQL set DATABASE_URL (+ DB_SCHEMA) there;
+# without it both containers share the SQLite file on the qc-data volume.
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      AGENT_RUNNER: service          # the API only queues agent jobs; the agent container runs them
+      STORAGE_DIR: /data/storage
+    ports:
+      - "8000:8000"
+    volumes:
+      - qc-data:/data
+    restart: unless-stopped
+
+  agent:
+    build: .
+    env_file: .env
+    environment:
+      AGENT_RUNNER: service
+      STORAGE_DIR: /data/storage
+    command: ["python", "-m", "app.agent.service"]
+    volumes:
+      - qc-data:/data
+    depends_on:
+      api:
+        condition: service_healthy   # the API applies the database migrations first
+    restart: unless-stopped
+    healthcheck:
+      disable: true                  # no web port; the runner's heartbeats are in the agent_jobs table
+
+volumes:
+  qc-data:

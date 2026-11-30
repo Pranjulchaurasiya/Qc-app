@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     agent_max_attempts: int = 3         # restarts per job before it is marked failed
     agent_poll_seconds: float = 2
 
+    log_level: str = "INFO"
+    log_format: str = "text"             # "text" or "json" (one JSON object per line, for log collectors)
+
     seed_demo_data: bool = True
 
 

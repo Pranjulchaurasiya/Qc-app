@@ -9,6 +9,7 @@ import logging
 import signal
 
 from app.agent.runner import AgentRunner
+from app.core.logging_setup import setup_logging
 from app.core.migrate import upgrade_database
 from app.services import video
 
@@ -29,7 +30,8 @@ async def _main() -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")   # libraries
+    setup_logging()   # app loggers: LOG_LEVEL / LOG_FORMAT, same as the API
     if not video.livekit_enabled():
         raise SystemExit("LiveKit is not configured (LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET)")
     upgrade_database()

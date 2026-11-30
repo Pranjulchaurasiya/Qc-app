@@ -1,21 +1,28 @@
 import asyncio
 import logging
+import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import auth, dashboard, inspections, masters, purchase_orders, users
 from app.checklist import CHECKLIST
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.health import readiness
+from app.core.logging_setup import request_id, setup_logging
 from app.core.migrate import upgrade_database
 from app.seed import seed
 from app.agent.runner import AgentRunner
 from app.services import autopilot, video
+
+setup_logging()
+log = logging.getLogger("qc.http")
 
 
 def _autopilot_pass() -> None:
@@ -54,6 +61,31 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
+
+@app.middleware("http")
+async def request_log(request: Request, call_next):
+    """Request id (X-Request-ID in and out) + one log line per API request with status and duration."""
+    rid = request.headers.get("x-request-id", "")[:64] or uuid.uuid4().hex[:12]
+    token = request_id.set(rid)
+    start = time.perf_counter()
+    try:
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("unhandled error", extra={"method": request.method, "path": request.url.path, "status": 500})
+            response = JSONResponse({"detail": "Internal server error", "request_id": rid}, status_code=500)
+        response.headers["X-Request-ID"] = rid
+        path = request.url.path
+        if path.startswith("/api/"):   # skip static files and health probes to keep logs useful
+            ms = round((time.perf_counter() - start) * 1000, 1)
+            level = logging.WARNING if response.status_code >= 500 else logging.INFO
+            log.log(level, "%s %s -> %s (%.1f ms)", request.method, path, response.status_code, ms,
+                    extra={"method": request.method, "path": path, "status": response.status_code, "duration_ms": ms,
+                           "client": request.client.host if request.client else None})
+        return response
+    finally:
+        request_id.reset(token)   # only after the log line, so it carries the request id
+
 app.include_router(auth.router)
 app.include_router(purchase_orders.router)
 app.include_router(inspections.router)
@@ -77,4 +109,12 @@ def checklist():
 
 @app.get("/health")
 def health():
+    """Liveness: the process answers. No dependencies checked (see /ready)."""
     return {"status": "ok", "ai_provider": settings.ai_provider}
+
+
+@app.get("/ready")
+def ready():
+    """Readiness: database reachable and at the latest migration, storage writable. 503 when not ready."""
+    ok, body = readiness()
+    return JSONResponse(body, status_code=200 if ok else 503)
