@@ -26,7 +26,7 @@ def _latest_outcome(chk: CheckResult) -> dict | None:
     """The stored result of the capture QC reviewed (the latest one); None for captures made before this report existed."""
     if not chk.evidence:
         return None
-    latest = max(chk.evidence, key=lambda e: (e.captured_at, e.id or 0))
+    latest = max(chk.evidence, key=lambda e: e.id or 0)
     outcome = (latest.extracted or {}).get("outcome") or {}
     return outcome if "suggestion" in outcome else None
 

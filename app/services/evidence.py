@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.checklist import BY_NO
 from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus
-from app.services import alerts, storage
+from app.services import alerts, rca, storage
 from app.services.verification import CheckInputs, Outcome, run_check
 
 
@@ -80,8 +80,16 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
         "expected": outcome.expected, "observed": outcome.observed, "reason": reason})
     if review:
         extracted["replaced_review"] = review
-    chk.evidence.append(Evidence(file_path=path, extracted=extracted))
+    failed = rca.is_failure(status, outcome.suggestion)
+    same_call = rca.from_same_call(extracted.get("ai")) if failed else None
+    if same_call:                        # AI-judged check: cause + suggestion came with the verdict
+        extracted["rca"] = same_call
+        rca.apply(chk, same_call)
+    ev = Evidence(file_path=path, extracted=extracted)
+    chk.evidence.append(ev)
     db.commit()
+    if failed and not same_call:         # rule-based failure: one background AI call explains it
+        rca.explain_in_background(db, ev.id)
     if BY_NO[check_no].critical and status == CheckStatus.FAIL and previous_status != CheckStatus.FAIL:
         alerts.notify_critical(insp, check_no, reason)   # BRD 4C: escalate critical mismatches to the QC authority
     return chk

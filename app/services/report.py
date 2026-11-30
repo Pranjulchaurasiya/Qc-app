@@ -73,6 +73,10 @@ def _attempt_text(chk, e) -> str:
     outcome = (e.extracted or {}).get("outcome")
     if outcome:  # older evidence rows have no per-attempt result
         text += f"\n{outcome['status']}: {outcome['reason']}"
+    cause = (e.extracted or {}).get("rca")
+    if cause:   # AI root cause + suggestion (a suggestion; QC decides)
+        text += (f"\nAI cause ({cause.get('cause_category')}): {cause.get('likely_cause')} - "
+                 f"suggestion: {cause.get('vendor_action')}")
     if (e.extracted or {}).get("replaced_review"):
         r = e.extracted["replaced_review"]
         text += f"\n(replaced QC review: {r['status']} - {r['comment']})"

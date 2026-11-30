@@ -232,6 +232,7 @@ class CheckOut(ORM):
     evidence_count: int = 0
     evidence_ids: list[int] = []
     documents: list[DocumentOut] = []   # supporting documents (BRD 4D)
+    ai_rca: dict | None = None          # AI root cause + suggestion of the latest capture (if it failed)
     status: str
     ai_status: str | None
     confidence: float | None

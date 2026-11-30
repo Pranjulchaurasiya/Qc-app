@@ -16,7 +16,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
 from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ReviewIn, VideoTokenOut
-from app.services import alerts, autopilot, report, storage, uploads, video
+from app.services import alerts, autopilot, rca, report, storage, uploads, video
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence
 from app.services.verification import CheckInputs, applicable_references, required_inputs
@@ -24,21 +24,22 @@ from app.services.verification import CheckInputs, applicable_references, requir
 router = APIRouter(prefix="/api/inspections", tags=["inspections"])
 
 
-def _check_out(c: CheckResult, insp: Inspection) -> CheckOut:
+def _check_out(c: CheckResult, insp: Inspection, with_rca: bool = True) -> CheckOut:
     d = BY_NO[c.check_no]
     return CheckOut.model_validate(c).model_copy(update={
         "title": d.title, "instruction": d.instruction, "critical": d.critical, "method": d.method,
         "input_fields": required_inputs(insp, c.check_no), "evidence_count": len(c.evidence),
-        "evidence_ids": [e.id for e in c.evidence]})
+        "evidence_ids": [e.id for e in c.evidence],
+        "ai_rca": rca.latest(c) if with_rca else None})
 
 
-def _out(insp: Inspection) -> InspectionOut:
+def _out(insp: Inspection, with_rca: bool = True) -> InspectionOut:
     s = summarize(insp)
     po = insp.po
     return InspectionOut.model_validate(insp).model_copy(update={
         "po_number": po.po_number, "asn_number": po.asn_number, "article_number": po.article_number,
         "vendor_code": po.vendor_code, "progress": s["progress"], "summary": s["state"],
-        "checks": [_check_out(c, insp) for c in insp.checks]})
+        "checks": [_check_out(c, insp, with_rca) for c in insp.checks]})
 
 
 def _check(insp: Inspection, no: int) -> CheckResult:
@@ -79,7 +80,7 @@ def list_inspections(status: str | None = None, db: Session = Depends(get_db), u
         q = q.join(PurchaseOrder).where(PurchaseOrder.vendor_code == user.vendor_code)
     if status:
         q = q.where(Inspection.status == status)
-    return [_out(i) for i in db.scalars(q).all()]
+    return [_out(i, with_rca=False) for i in db.scalars(q).all()]   # RCA on the detail view only
 
 
 @router.get("/{insp_id}", response_model=InspectionOut)
