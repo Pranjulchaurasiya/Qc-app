@@ -217,6 +217,7 @@ class EvidenceOut(ORM):
 
 class CheckOut(ORM):
     check_no: int
+    sample_no: int = 1
     title: str = ""
     instruction: str = ""
     critical: bool = False

@@ -11,7 +11,8 @@ from fastapi.staticfiles import StaticFiles
 from app.api import auth, dashboard, inspections, masters, purchase_orders, users
 from app.checklist import CHECKLIST
 from app.core.config import settings
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import SessionLocal
+from app.core.migrate import upgrade_database
 from app.seed import seed
 from app.services import autopilot
 
@@ -33,7 +34,8 @@ async def _autopilot_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(engine)  # use Alembic migrations once the schema settles
+    if settings.db_auto_migrate:
+        upgrade_database()   # Alembic migrations (handles new and older local databases)
     if settings.seed_demo_data:
         with SessionLocal() as db:
             seed(db)

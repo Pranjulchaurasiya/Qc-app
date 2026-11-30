@@ -145,6 +145,9 @@ class CheckResult(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     inspection_id: Mapped[int] = mapped_column(ForeignKey("inspections.id"), index=True)
     check_no: Mapped[int] = mapped_column(Integer)
+    # Garment number within the inspection. One garment per call for now (senior, 2026-11-27); the QC team may
+    # add several random garments later, then each garment gets its own 20 checks with sample_no 1, 2, 3 ...
+    sample_no: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     status: Mapped[str] = mapped_column(String(16), default=CheckStatus.PENDING)
     ai_status: Mapped[str | None] = mapped_column(String(16), nullable=True)  # what the system decided before review
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)

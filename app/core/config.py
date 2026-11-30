@@ -6,6 +6,8 @@ class Settings(BaseSettings):
 
     app_name: str = "Garment QC Video Inspection"
     database_url: str = "sqlite:///./qc.db"
+    db_schema: str = ""                 # PostgreSQL / Supabase only: schema for the QC tables, e.g. "qc"
+    db_auto_migrate: bool = True        # apply database migrations at start-up (set false to run them by hand)
     # False = no login: the page picks a role (X-Role header) and acts as that demo user. Testing only!
     auth_enabled: bool = False
     jwt_secret: str = "change-me"

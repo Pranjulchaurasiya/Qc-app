@@ -19,6 +19,7 @@ dependencies = [
     # Barcode decoding from video frames
     "zxing-cpp>=2.2",
     "fpdf2>=2.8",
+    "alembic>=1.14",
 ]
 
 [project.optional-dependencies]

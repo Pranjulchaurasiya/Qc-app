@@ -6,3 +6,5 @@ storage/
 .pytest_cache/
 certs/
 BRD_GAPS.md
+*.db-wal
+*.db-shm
