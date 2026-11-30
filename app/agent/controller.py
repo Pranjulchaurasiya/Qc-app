@@ -26,6 +26,7 @@ from app.checklist import BY_NO, CHECKLIST, Method
 from app.core.database import SessionLocal
 from app.models import CheckStatus, Inspection
 from app.services import imaging
+from app.services.video import parse_identity
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence
 from app.services.verification import CheckInputs, required_inputs
@@ -51,8 +52,8 @@ def sender_allowed(kind: object, identity: str | None) -> bool:
     """True if a call participant with this identity may send this message type to the agent."""
     if not isinstance(kind, str) or not identity or identity.startswith("qc-agent-"):
         return False
-    role, _, user_id = identity.partition("-")
-    return user_id.isdigit() and role in ALLOWED_SENDERS.get(kind, set())
+    parsed = parse_identity(identity)   # "<role>-<user id>[-<device>]", issued by /video-token
+    return parsed is not None and parsed[0] in ALLOWED_SENDERS.get(kind, set())
 
 
 class Messenger(Protocol):

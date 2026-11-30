@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     db_auto_migrate: bool = True        # apply database migrations at start-up (set false to run them by hand)
     # False = no login: the page picks a role (X-Role header) and acts as that demo user. Testing only!
     auth_enabled: bool = False
+    # Browser origins allowed to call the API (comma-separated). "*" = all (testing); production: the SRM domains.
+    cors_origins: str = "*"
     jwt_secret: str = "change-me"
     jwt_expire_minutes: int = 480
     storage_dir: str = "./storage"
@@ -63,6 +65,12 @@ class Settings(BaseSettings):
     log_format: str = "text"             # "text" or "json" (one JSON object per line, for log collectors)
 
     seed_demo_data: bool = True
+
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        origins = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        return ["*"] if not origins or "*" in origins else origins
 
 
 settings = Settings()

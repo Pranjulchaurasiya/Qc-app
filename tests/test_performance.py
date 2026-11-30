@@ -12,8 +12,10 @@ from app.core.database import engine
 @contextmanager
 def count_queries():
     counter = {"n": 0}
-    def on_execute(*_):
-        counter["n"] += 1
+    def on_execute(conn, cursor, statement, *_):
+        # PRAGMA = SQLite set-up when the pool opens a new connection (random timing): not a query of the endpoint
+        if not statement.lstrip().upper().startswith("PRAGMA"):
+            counter["n"] += 1
     event.listen(engine, "before_cursor_execute", on_execute)
     try:
         yield counter

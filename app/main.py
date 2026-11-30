@@ -59,7 +59,10 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+# CORS: which other websites (e.g. the SRM portal) may call this API from the browser. CORS_ORIGINS="*" allows all
+# (local testing); in production list the SRM domains, e.g. "https://srm.company.com,https://srm-staging.company.com".
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_methods=["*"], allow_headers=["*"],
+                   expose_headers=["X-Request-ID", "Content-Disposition"])
 
 
 @app.middleware("http")

@@ -73,3 +73,21 @@ def test_unhandled_error_returns_request_id_not_a_stack_trace():
         assert "secret" not in r.text
     finally:
         app.router.routes = [rt for rt in app.router.routes if getattr(rt, "path", "") != "/api/_test_boom"]
+
+
+def test_cors_allows_only_listed_origins(monkeypatch):
+    """CORS_ORIGINS: "*" allows any site (testing); a list allows only those sites (production: SRM domains)."""
+    from fastapi import FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    monkeypatch.setattr(settings, "cors_origins", "https://srm.example.com/, https://srm-staging.example.com")
+    assert settings.cors_origin_list == ["https://srm.example.com", "https://srm-staging.example.com"]
+    probe = FastAPI()
+    probe.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_methods=["*"], allow_headers=["*"])
+    probe.add_api_route("/x", lambda: {"ok": True})
+    with TestClient(probe) as c:
+        ok = c.options("/x", headers={"Origin": "https://srm.example.com", "Access-Control-Request-Method": "GET"})
+        bad = c.options("/x", headers={"Origin": "https://evil.example.net", "Access-Control-Request-Method": "GET"})
+    assert ok.headers.get("access-control-allow-origin") == "https://srm.example.com"
+    assert "access-control-allow-origin" not in bad.headers
+    monkeypatch.setattr(settings, "cors_origins", "*")
+    assert settings.cors_origin_list == ["*"]

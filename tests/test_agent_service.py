@@ -198,3 +198,43 @@ def test_agent_api_queues_one_job(client, monkeypatch):
     assert first["status"] == "started" and second["status"] == "already_running" and first["job_id"] == second["job_id"]
     status = client.get(f"/api/inspections/{iid}/agent", headers=qc).json()
     assert status["status"] == "starting" and status["job_status"] == "requested"
+
+
+def test_two_runners_taking_over_the_same_stale_job_start_one_agent(Session, monkeypatch):
+    """The race seen on 2026-11-30: two runners saw the same abandoned job at the same moment and both started
+    an agent. The takeover is now conditional, so the second one loses."""
+    monkeypatch.setattr(settings, "agent_stale_seconds", 60)
+    iid = _inspection(Session)
+    with Session() as db:
+        job, _ = request_agent(db, iid, None)
+    dead, _ = _runner(Session, "dead")
+    dead.tick(T0)                                              # runs it, then disappears
+    later = T0 + timedelta(seconds=120)
+
+    a, started_a = _runner(Session, "a")
+    with Session() as db_a:                                    # A sees the stale job ...
+        snapshot = db_a.get(AgentJob, job.id)
+        assert snapshot.worker == "dead"
+        b, started_b = _runner(Session, "b")
+        b.tick(later)                                          # ... B takes it over and starts the agent first ...
+        assert a._take_over(db_a, snapshot, True, later) is False   # ... A's takeover now matches nothing
+    a.tick(later)
+    j = _job(Session, job.id)
+    assert len(started_b) == 1 and started_a == [] and j.worker == "b"
+
+
+def test_runner_that_lost_its_job_stops_its_agent(Session):
+    iid = _inspection(Session)
+    with Session() as db:
+        job, _ = request_agent(db, iid, None)
+    a, started = _runner(Session, "a")
+    a.tick(T0)
+    with Session() as db:                                      # another runner owns it now
+        db.get(AgentJob, job.id).worker = "b"
+        db.commit()
+    a.tick(T0 + timedelta(seconds=2))
+    assert started[0][1].terminated and a.procs == {}
+    started[0][1].code = 0
+    a.tick(T0 + timedelta(seconds=4))
+    j = _job(Session, job.id)
+    assert j.status == AgentJobStatus.RUNNING and j.worker == "b"   # A did not mark B's job finished

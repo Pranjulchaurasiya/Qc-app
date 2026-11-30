@@ -96,9 +96,10 @@ def video_token(insp_id: int, db: Session = Depends(get_db), user: User = Depend
         raise HTTPException(409, "Inspection is not in progress")
     if not video.livekit_enabled():
         raise HTTPException(503, "Video not configured - set LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET")
-    # everyone may publish (QC talks to the vendor); the agent only watches identities starting with "vendor-"
-    token = video.room_token(insp.video_room, f"{user.role}-{user.id}", user.full_name or user.username,
-                             can_publish=True)
+    # everyone may publish (QC talks to the vendor); the agent only watches identities starting with "vendor-".
+    # One identity per device, so a second device of the same user does not kick the first out of the call.
+    token = video.room_token(insp.video_room, video.device_identity(user.role, user.id),
+                             user.full_name or user.username, can_publish=True)
     return VideoTokenOut(url=settings.livekit_url, room=insp.video_room, token=token)
 
 

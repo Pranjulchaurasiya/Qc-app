@@ -356,7 +356,14 @@ async function startLive(tok) {
   room.on(LK.RoomEvent.ParticipantDisconnected, (p) => log(`${p.name || p.identity} left the call`));
   room.on(LK.RoomEvent.Disconnected, () => log("Disconnected from the call"));
   try {
-    await room.connect(tok.url, tok.token);
+    // Strict networks (office Wi-Fi, factories) may block the direct video path: allow more time for the
+    // fallback, and "?relay=1" forces LiveKit's relay over port 443 (TURN/TLS) to test or work around it.
+    const relay = new URLSearchParams(location.search).get("relay") === "1";
+    await room.connect(tok.url, tok.token, {
+      peerConnectionTimeout: 30000,
+      ...(relay ? { rtcConfig: { iceTransportPolicy: "relay" } } : {}),
+    });
+    if (relay) log("Using relay connection (port 443)");
     log(`Joined video call ${tok.room}`);
     if (isVendor()) {
       await room.localParticipant.setCameraEnabled(true, { facingMode: S.facing, resolution: { width: 1920, height: 1080, frameRate: 30 } });

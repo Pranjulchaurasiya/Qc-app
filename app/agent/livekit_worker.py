@@ -79,6 +79,10 @@ async def run_agent(inspection_id: int, timing: AgentTiming | None = None) -> No
         # camera only: a screen share could show a photo or video of a good garment instead of the real item
         if (track.kind == rtc.TrackKind.KIND_VIDEO and participant.identity.startswith("vendor-")
                 and publication.source == rtc.TrackSource.SOURCE_CAMERA):
+            # The same vendor may join from a second device (each device has its own identity). Frames from two
+            # cameras must never be mixed into one check, so the agent follows the newest vendor camera only.
+            for old in list(video_tasks):
+                old.cancel()
             log.info("watching camera of %s", participant.identity)
             if publication.simulcasted:   # full-resolution layer: barcodes and labels need the detail
                 publication.set_video_quality(rtc.VideoQuality.VIDEO_QUALITY_HIGH)

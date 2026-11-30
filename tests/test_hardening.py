@@ -42,6 +42,11 @@ def test_valid_readings_still_decide():
     ("readings", None, False),             # unknown sender
     ("readings", "vendor-x", False),       # not a server-issued identity
     ("bogus", "qc-2", False),
+    ("readings", "vendor-4-a1b2c3", True),   # per-device identity (same user on phone + laptop)
+    ("codes", "vendor-4-a1b2c3", False),     # still a vendor: never barcode values
+    ("codes", "qc-2-0f0f0f", True),
+    ("readings", "vendor-4-XYZ", False),     # suffix not issued by the server
+    ("readings", "guest-4", False),
     (None, "qc-2", False),
 ])
 def test_data_channel_sender_policy(kind, identity, ok):
@@ -74,3 +79,30 @@ def test_report_stores_formula_like_text_as_text():
 
 def test_safe_download_name():
     assert _safe_name('PO-1"\r\nX: y/../z') == "PO-1___X__y_.._z"
+
+
+def test_each_video_token_gets_its_own_device_identity(client, monkeypatch):
+    """Two devices of the same user must not share a call identity (LiveKit would drop the first one)."""
+    import uuid
+
+    from conftest import login
+    monkeypatch.setattr(settings, "livekit_url", "wss://example.invalid")
+    monkeypatch.setattr(settings, "livekit_api_key", "key")
+    monkeypatch.setattr(settings, "livekit_api_secret", "secret-that-is-long-enough-for-hs256-signing")
+    admin = login(client, "admin", "admin123")
+    code = f"V-{uuid.uuid4().hex[:6]}"
+    po = client.post("/api/pos", headers=admin, json={
+        "po_number": f"PO-{uuid.uuid4().hex[:6]}", "vendor_code": code, "article_number": "A", "style_number": "S",
+        "color_name": "NAVY", "mc": "M", "barcode_number": "1", "taffeta_number": "2", "sizes": ["M"]}).json()
+    name = f"vendor-{uuid.uuid4().hex[:6]}"
+    user = client.post("/api/users", headers=admin, json={"username": name, "password": "secret-pass-1",
+                                                          "role": "vendor", "vendor_code": code}).json()
+    vendor = login(client, name, "secret-pass-1")
+    iid = client.post("/api/inspections", headers=vendor, json={"po_id": po["id"], "color_name": "NAVY",
+                                                                  "size": "M"}).json()["id"]
+    ids = []
+    for _ in range(2):   # e.g. phone and laptop of the same vendor
+        tok = client.post(f"/api/inspections/{iid}/video-token", headers=vendor).json()["token"]
+        ids.append(jwt.decode(tok, settings.livekit_api_secret, algorithms=["HS256"])["sub"])
+    assert ids[0] != ids[1]
+    assert all(video.parse_identity(i) == ("vendor", user["id"]) for i in ids)

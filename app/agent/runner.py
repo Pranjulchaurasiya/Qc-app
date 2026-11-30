@@ -107,17 +107,26 @@ class AgentRunner:
                 continue
             del self.procs[job_id]
             job = db.get(AgentJob, job_id)
-            if job is not None and job.status == AgentJobStatus.RUNNING:
+            if job is not None:
+                db.refresh(job)   # read the current owner, not a cached one
+            # only finish a job this runner still owns (another runner may have taken it over meanwhile)
+            if job is not None and job.status == AgentJobStatus.RUNNING and job.worker == self.name:
                 _finish(job, AgentJobStatus.FINISHED if code == 0 else AgentJobStatus.FAILED, now, code,
                         "" if code == 0 else f"agent exited with code {code}")
                 log.info("agent job %s for inspection %s ended (exit %s)", job_id, job.inspection_id, code)
         db.commit()
 
     def _heartbeat(self, db: Session, now: datetime) -> None:
-        if self.procs:
-            db.execute(update(AgentJob).where(AgentJob.id.in_(list(self.procs)), AgentJob.worker == self.name)
-                       .values(heartbeat_at=now))
-            db.commit()
+        for job_id, proc in list(self.procs.items()):
+            beat = db.execute(update(AgentJob).where(AgentJob.id == job_id, AgentJob.worker == self.name,
+                                                     AgentJob.status == AgentJobStatus.RUNNING)
+                              .values(heartbeat_at=now))
+            if beat.rowcount == 0:   # job no longer ours (taken over or ended): never leave a second agent running
+                log.warning("agent job %s is no longer owned by %s - stopping its agent", job_id, self.name)
+                if proc.poll() is None:
+                    proc.terminate()
+                del self.procs[job_id]
+        db.commit()
 
     def _recover_stale(self, db: Session, now: datetime) -> None:
         """Jobs whose runner stopped heartbeating (crashed / restarted): start them again, a few times at most."""
@@ -127,12 +136,26 @@ class AgentRunner:
             or_(AgentJob.heartbeat_at.is_(None), AgentJob.heartbeat_at < limit))).all()
         for job in stale:
             insp = db.get(Inspection, job.inspection_id)
-            if insp is not None and insp.status == InspectionStatus.IN_PROGRESS and job.attempts < settings.agent_max_attempts:
-                log.warning("agent job %s: runner %s stopped - restarting the agent", job.id, job.worker)
-                _requeue(job, f"runner {job.worker} stopped - restarted")
-            else:
-                _finish(job, AgentJobStatus.FAILED, now, error=f"runner {job.worker} stopped")
+            restart = (insp is not None and insp.status == InspectionStatus.IN_PROGRESS
+                       and job.attempts < settings.agent_max_attempts)
+            if self._take_over(db, job, restart, now):
+                log.warning("agent job %s: runner %s stopped - %s", job.id, job.worker,
+                            "restarting the agent" if restart else "marked failed")
+
+    def _take_over(self, db: Session, job: AgentJob, restart: bool, now: datetime) -> bool:
+        """Take a stale job over - atomically, and only if it is still owned by the same silent runner with the
+        same old heartbeat. Two runners seeing the same stale job at the same moment: only one wins (the other's
+        UPDATE matches nothing), so an agent is never started twice."""
+        values = ({"status": AgentJobStatus.REQUESTED, "worker": "", "pid": None, "heartbeat_at": None,
+                   "error": f"runner {job.worker} stopped - restarted"} if restart else
+                  {"status": AgentJobStatus.FAILED, "active_slot": None, "finished_at": now, "pid": None,
+                   "error": f"runner {job.worker} stopped"})
+        cond = [AgentJob.id == job.id, AgentJob.status == AgentJobStatus.RUNNING, AgentJob.worker == job.worker]
+        cond.append(AgentJob.heartbeat_at.is_(None) if job.heartbeat_at is None else AgentJob.heartbeat_at == job.heartbeat_at)
+        won = db.execute(update(AgentJob).where(*cond).values(**values)).rowcount == 1
         db.commit()
+        db.expire(job)
+        return won
 
     def _claim(self, db: Session, now: datetime) -> None:
         free = settings.agent_max_concurrent - len(self.procs)
