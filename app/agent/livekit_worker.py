@@ -90,6 +90,13 @@ async def run_agent(inspection_id: int, timing: AgentTiming | None = None) -> No
             video_tasks.add(task)
             task.add_done_callback(video_tasks.discard)
 
+    @room.on("participant_connected")
+    def on_participant(participant: rtc.RemoteParticipant):
+        # a vendor who joins or reloads mid-check gets the current instruction again
+        if participant.identity.startswith("vendor-"):
+            log.info("%s joined - sending the current instruction again", participant.identity)
+            asyncio.create_task(controller.resend_current())
+
     @room.on("data_received")
     def on_data(packet: rtc.DataPacket):
         if packet.topic != TOPIC:

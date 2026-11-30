@@ -66,6 +66,7 @@ class AgentTiming:
     window_s: float = 4.0            # frames watched to choose the best one
     no_video_timeout_s: float = 20.0
     input_timeout_s: float = 300.0   # waiting for scale / tape / supplier entry
+    remind_s: float = 30.0           # repeat the instruction this often while waiting for a reading
     max_attempts: int = 3
 
 
@@ -86,6 +87,7 @@ class InspectionController:
         self._skip = False
         self._capture = False
         self._stop = False
+        self._current: list[dict] = []   # instruction (+ waiting_for_input) of the running check, for late joiners
 
     # ---------- incoming messages (call from the transport) ----------
     def handle_message(self, msg: dict) -> None:
@@ -109,6 +111,21 @@ class InspectionController:
             log.warning("bad message %s", msg)
             return
         self._wake.set()
+
+    async def resend_current(self) -> None:
+        """Send the running check's instruction again - a vendor who joined or reloaded after it was sent
+        would otherwise see nothing until the next check."""
+        for msg in list(self._current):
+            await self.messenger.send(msg)
+
+    async def _wait_for_reading(self, no: int) -> None:
+        """Wait for the typed reading, repeating the instruction every few seconds so it is never missed."""
+        deadline = time.monotonic() + self.t.input_timeout_s
+        while (remaining := deadline - time.monotonic()) > 0:
+            await self._sleep(min(self.t.remind_s, remaining), until=lambda: no in self.readings)
+            if self._interrupted or self._capture or no in self.readings or time.monotonic() >= deadline:
+                return
+            await self.resend_current()
 
     @property
     def _interrupted(self) -> bool:
@@ -166,7 +183,9 @@ class InspectionController:
                         break
                     no = order[0]
                 self._skip = False
-                if await self._do_check(no):
+                done = await self._do_check(no)
+                self._current = []
+                if done:
                     attempted.add(no)
         except EvidenceError as e:
             await self.messenger.send({"type": "error", "message": str(e)})
@@ -180,12 +199,14 @@ class InspectionController:
 
         for attempt in range(1, self.t.max_attempts + 1):
             self._capture = False
-            await self.messenger.send({"type": "instruction", "check_no": no, "title": d.title,
-                                       "instruction": d.instruction, "attempt": attempt,
-                                       "input_fields": fields})
+            self._current = [{"type": "instruction", "check_no": no, "title": d.title,
+                              "instruction": d.instruction, "attempt": attempt, "input_fields": fields}]
+            await self.messenger.send(self._current[0])
             if fields and no not in self.readings:
-                await self.messenger.send({"type": "waiting_for_input", "check_no": no, "fields": fields})
-                await self._sleep(self.t.input_timeout_s, until=lambda: no in self.readings)
+                self._current.append({"type": "waiting_for_input", "check_no": no, "fields": fields})
+                await self.messenger.send(self._current[1])
+                await self._wait_for_reading(no)
+                self._current = self._current[:1]
                 if self._interrupted or no not in self.readings:
                     await self.messenger.send({"type": "skipped", "check_no": no,
                                                "reason": "No reading entered" if not self._interrupted else "Interrupted"})

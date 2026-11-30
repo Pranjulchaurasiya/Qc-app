@@ -136,3 +136,39 @@ def test_agent_reports_missing_video(client):
 
     msgr = asyncio.run(scenario())
     assert msgr.of("no_video", 12)
+
+
+def test_vendor_who_joins_late_still_gets_the_instruction(client):
+    """Seen on 2026-11-30: the vendor page reloaded after the instruction was sent and showed nothing for minutes.
+    The agent now repeats the instruction while it waits for a reading and re-sends it when a vendor joins."""
+    import uuid
+    admin = login(client, "admin", "admin123")
+    code = f"V-{uuid.uuid4().hex[:6]}"
+    po = client.post("/api/pos", headers=admin, json={
+        "po_number": f"PO-{uuid.uuid4().hex[:6]}", "vendor_code": code, "article_number": "A", "style_number": "S",
+        "color_name": "NAVY", "mc": "M", "barcode_number": "1", "taffeta_number": "2", "sizes": ["M"],
+        "weight_target_g": 200, "weight_tolerance_g": 10}).json()
+    name = f"vendor-{uuid.uuid4().hex[:6]}"
+    client.post("/api/users", headers=admin, json={"username": name, "password": "secret-pass-1", "role": "vendor",
+                                                   "vendor_code": code})
+    iid = client.post("/api/inspections", headers=login(client, name, "secret-pass-1"),
+                      json={"po_id": po["id"], "color_name": "NAVY", "size": "M"}).json()["id"]
+    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.1, input_timeout_s=0.5, remind_s=0.1)
+
+    async def scenario():
+        msgr = FakeMessenger()
+        ctl = InspectionController(iid, FrameSampler(), msgr, timing, only=[8])   # weight: needs a typed reading
+        task = asyncio.create_task(ctl.run())
+        await asyncio.sleep(0.05)
+        before = len(msgr.of("instruction", 8))
+        await ctl.resend_current()                     # what the worker does when a vendor joins
+        after_join = len(msgr.of("instruction", 8))
+        await task
+        return msgr, before, after_join, ctl
+
+    msgr, before, after_join, ctl = asyncio.run(scenario())
+    assert before == 1 and after_join == 2
+    assert len(msgr.of("instruction", 8)) >= 4         # repeated every remind_s while waiting (0.5 s / 0.1 s)
+    assert len(msgr.of("waiting_for_input", 8)) == len(msgr.of("instruction", 8))
+    assert msgr.of("skipped", 8)[0]["reason"] == "No reading entered"
+    assert ctl._current == []                          # nothing stale is re-sent after the check ended
