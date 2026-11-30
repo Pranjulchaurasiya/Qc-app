@@ -14,7 +14,8 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.migrate import upgrade_database
 from app.seed import seed
-from app.services import autopilot
+from app.agent.runner import AgentRunner
+from app.services import autopilot, video
 
 
 def _autopilot_pass() -> None:
@@ -39,10 +40,15 @@ async def lifespan(_: FastAPI):
     if settings.seed_demo_data:
         with SessionLocal() as db:
             seed(db)
-    task = asyncio.create_task(_autopilot_loop()) if settings.autopilot_enabled else None
+    tasks = []
+    if settings.autopilot_enabled:
+        tasks.append(asyncio.create_task(_autopilot_loop()))
+    if settings.agent_runner == "embedded" and video.livekit_enabled():
+        tasks.append(asyncio.create_task(AgentRunner().run_forever()))   # live agents for this server
     yield
-    if task:
+    for task in tasks:
         task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)   # let the runner hand its agents back
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)

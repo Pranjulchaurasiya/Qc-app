@@ -21,7 +21,7 @@ log = logging.getLogger("qc.migrate")
 BASELINE = "0001"
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 _ADDED_AFTER_BASELINE = {("check_results", "sample_no")}   # columns later migrations add; never pre-create them
-_TABLES_AFTER_BASELINE = {"check_documents"}             # tables later migrations create
+_TABLES_AFTER_BASELINE = {"check_documents", "agent_jobs"}             # tables later migrations create
 
 
 def _config() -> Config:

@@ -49,6 +49,14 @@ class Settings(BaseSettings):
     livekit_api_key: str = ""
     livekit_api_secret: str = ""
 
+    # Live agents: "embedded" = the API process runs them (dev / one server), "service" = run
+    # `python -m app.agent.service` separately (production), "off" = only queue jobs.
+    agent_runner: str = "embedded"
+    agent_max_concurrent: int = 4       # agents one runner runs at the same time
+    agent_stale_seconds: float = 60     # a runner silent this long is considered gone; its agents restart
+    agent_max_attempts: int = 3         # restarts per job before it is marked failed
+    agent_poll_seconds: float = 2
+
     seed_demo_data: bool = True
 
 

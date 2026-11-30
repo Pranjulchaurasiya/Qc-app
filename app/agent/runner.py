@@ -1,0 +1,196 @@
+"""Runs live QC agents from the `agent_jobs` table (replaces the API's in-memory subprocess dict).
+
+- `request_agent()` (API): one active job per inspection, guaranteed by the database (unique `active_slot`),
+  so vendor and QC pressing "start" together still get one agent.
+- `AgentRunner` (in the API process with AGENT_RUNNER=embedded, or alone with `python -m app.agent.service`):
+  every few seconds it
+    1. reaps agent processes that ended (finished / failed),
+    2. heartbeats the jobs it runs,
+    3. takes over jobs whose runner stopped heartbeating (crash, restart) - they start again,
+    4. claims requested jobs (atomic UPDATE, so two runners never start the same job) and starts each agent
+       as its own process (video decoding never slows the API down).
+  On shutdown it stops its agents and puts their jobs back to "requested", so the next runner restarts them.
+"""
+import asyncio
+import logging
+import os
+import socket
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable, Protocol
+
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.database import SessionLocal
+from app.models import AgentJob, AgentJobStatus, Inspection, InspectionStatus
+
+log = logging.getLogger("qc.agent.runner")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    return dt if dt is None or dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def request_agent(db: Session, inspection_id: int, user_id: int | None) -> tuple[AgentJob, bool]:
+    """The inspection's active agent job, creating it if there is none. Returns (job, created)."""
+    active = db.scalar(select(AgentJob).where(AgentJob.active_slot == inspection_id))
+    if active:
+        return active, False
+    job = AgentJob(inspection_id=inspection_id, active_slot=inspection_id, status=AgentJobStatus.REQUESTED,
+                   requested_by_id=user_id)
+    db.add(job)
+    try:
+        db.commit()
+    except IntegrityError:   # someone requested it at the same moment: use theirs
+        db.rollback()
+        return db.scalar(select(AgentJob).where(AgentJob.active_slot == inspection_id)), False
+    return job, True
+
+
+def latest_job(db: Session, inspection_id: int) -> AgentJob | None:
+    return db.scalar(select(AgentJob).where(AgentJob.inspection_id == inspection_id).order_by(AgentJob.id.desc()))
+
+
+class Process(Protocol):
+    pid: int
+    def poll(self) -> int | None: ...
+    def terminate(self) -> None: ...
+    def wait(self, timeout: float | None = None) -> int: ...
+
+
+def spawn_agent_process(job: AgentJob) -> Process:
+    return subprocess.Popen([sys.executable, "-m", "app.agent.livekit_worker", "--inspection", str(job.inspection_id)],
+                            cwd=PROJECT_ROOT)
+
+
+def _finish(job: AgentJob, status: AgentJobStatus, when: datetime, exit_code: int | None = None, error: str = "") -> None:
+    job.status, job.active_slot, job.finished_at = status, None, when
+    job.exit_code, job.error = exit_code, error
+    job.pid = None
+
+
+def _requeue(job: AgentJob, error: str) -> None:
+    job.status, job.worker, job.pid, job.heartbeat_at, job.error = AgentJobStatus.REQUESTED, "", None, None, error
+
+
+class AgentRunner:
+    def __init__(self, session_factory: Callable[[], Session] = SessionLocal,
+                 spawn: Callable[[AgentJob], Process] = spawn_agent_process, name: str | None = None) -> None:
+        self.session_factory = session_factory
+        self.spawn = spawn
+        self.name = name or f"{socket.gethostname()}:{os.getpid()}"
+        self.procs: dict[int, Process] = {}   # job id -> agent process started by this runner
+
+    # ---------- one pass ----------
+    def tick(self, now: datetime | None = None) -> None:
+        now = now or _now()
+        with self.session_factory() as db:
+            self._reap(db, now)
+            self._heartbeat(db, now)
+            self._recover_stale(db, now)
+            self._claim(db, now)
+
+    def _reap(self, db: Session, now: datetime) -> None:
+        for job_id, proc in list(self.procs.items()):
+            code = proc.poll()
+            if code is None:
+                continue
+            del self.procs[job_id]
+            job = db.get(AgentJob, job_id)
+            if job is not None and job.status == AgentJobStatus.RUNNING:
+                _finish(job, AgentJobStatus.FINISHED if code == 0 else AgentJobStatus.FAILED, now, code,
+                        "" if code == 0 else f"agent exited with code {code}")
+                log.info("agent job %s for inspection %s ended (exit %s)", job_id, job.inspection_id, code)
+        db.commit()
+
+    def _heartbeat(self, db: Session, now: datetime) -> None:
+        if self.procs:
+            db.execute(update(AgentJob).where(AgentJob.id.in_(list(self.procs)), AgentJob.worker == self.name)
+                       .values(heartbeat_at=now))
+            db.commit()
+
+    def _recover_stale(self, db: Session, now: datetime) -> None:
+        """Jobs whose runner stopped heartbeating (crashed / restarted): start them again, a few times at most."""
+        limit = now - timedelta(seconds=settings.agent_stale_seconds)
+        stale = db.scalars(select(AgentJob).where(
+            AgentJob.status == AgentJobStatus.RUNNING, AgentJob.worker != self.name,
+            or_(AgentJob.heartbeat_at.is_(None), AgentJob.heartbeat_at < limit))).all()
+        for job in stale:
+            insp = db.get(Inspection, job.inspection_id)
+            if insp is not None and insp.status == InspectionStatus.IN_PROGRESS and job.attempts < settings.agent_max_attempts:
+                log.warning("agent job %s: runner %s stopped - restarting the agent", job.id, job.worker)
+                _requeue(job, f"runner {job.worker} stopped - restarted")
+            else:
+                _finish(job, AgentJobStatus.FAILED, now, error=f"runner {job.worker} stopped")
+        db.commit()
+
+    def _claim(self, db: Session, now: datetime) -> None:
+        free = settings.agent_max_concurrent - len(self.procs)
+        if free <= 0:
+            return
+        waiting = db.scalars(select(AgentJob).where(AgentJob.status == AgentJobStatus.REQUESTED)
+                             .order_by(AgentJob.id).limit(free)).all()
+        for job in waiting:
+            insp = db.get(Inspection, job.inspection_id)
+            if insp is None or insp.status != InspectionStatus.IN_PROGRESS:
+                _finish(job, AgentJobStatus.CANCELLED, now, error="inspection is not in progress")
+                db.commit()
+                continue
+            claimed = db.execute(update(AgentJob).where(AgentJob.id == job.id, AgentJob.status == AgentJobStatus.REQUESTED)
+                                 .values(status=AgentJobStatus.RUNNING, worker=self.name, started_at=now,
+                                         heartbeat_at=now, attempts=AgentJob.attempts + 1))
+            db.commit()
+            if claimed.rowcount != 1:   # another runner took it first
+                continue
+            db.refresh(job)
+            try:
+                proc = self.spawn(job)
+            except Exception as e:
+                _finish(job, AgentJobStatus.FAILED, now, error=f"could not start agent: {e}")
+                db.commit()
+                continue
+            self.procs[job.id] = proc
+            job.pid = proc.pid
+            db.commit()
+            log.info("agent job %s started for inspection %s (pid %s)", job.id, job.inspection_id, proc.pid)
+
+    # ---------- lifecycle ----------
+    def shutdown(self) -> None:
+        """Stop this runner's agents and hand their jobs back, so the next runner restarts them."""
+        if not self.procs:
+            return
+        with self.session_factory() as db:
+            for job_id, proc in list(self.procs.items()):
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                job = db.get(AgentJob, job_id)
+                if job is not None and job.status == AgentJobStatus.RUNNING:
+                    _requeue(job, f"runner {self.name} shut down - restarted")
+            db.commit()
+        self.procs.clear()
+
+    async def run_forever(self) -> None:
+        log.info("agent runner %s started", self.name)
+        try:
+            while True:
+                try:
+                    await asyncio.to_thread(self.tick)
+                except Exception:
+                    log.exception("agent runner pass failed")
+                await asyncio.sleep(settings.agent_poll_seconds)
+        finally:
+            await asyncio.to_thread(self.shutdown)

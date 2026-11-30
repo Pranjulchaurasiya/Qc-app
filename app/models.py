@@ -187,3 +187,33 @@ class CheckDocument(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentJobStatus(StrEnum):
+    REQUESTED = "requested"   # waiting for a runner to pick it up
+    RUNNING = "running"
+    FINISHED = "finished"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class AgentJob(Base):
+    """One live QC agent run for an inspection. Kept in the database (not in an API process's memory), so:
+    - only one agent runs per inspection, even if vendor and QC press start at the same time
+      (`active_slot` = inspection id while the job is active, NULL afterwards, unique);
+    - a runner that restarts or dies does not lose the agent: its jobs are picked up again."""
+    __tablename__ = "agent_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    inspection_id: Mapped[int] = mapped_column(ForeignKey("inspections.id"), index=True)
+    active_slot: Mapped[int | None] = mapped_column(Integer, unique=True, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default=AgentJobStatus.REQUESTED)
+    requested_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    worker: Mapped[str] = mapped_column(String(128), default="")        # host:pid of the runner that owns it
+    pid: Mapped[int | None] = mapped_column(Integer, nullable=True)     # agent process id
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str] = mapped_column(Text, default="")

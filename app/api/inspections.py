@@ -1,8 +1,6 @@
 """Video inspection flow - BRD steps 2 to 5."""
 import json
 import re
-import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -11,6 +9,7 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agent.runner import latest_job, request_agent
 from app.api.deps import current_user, get_inspection_for, get_po_for, require
 from app.checklist import BY_NO, CHECKLIST
 from app.core.config import settings
@@ -102,36 +101,34 @@ def video_token(insp_id: int, db: Session = Depends(get_db), user: User = Depend
     return VideoTokenOut(url=settings.livekit_url, room=insp.video_room, token=token)
 
 
-_agents: dict[int, subprocess.Popen] = {}
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _job_out(job) -> dict:
+    return {"job_id": job.id, "job_status": job.status, "attempts": job.attempts, "worker": job.worker,
+            "started_at": job.started_at, "heartbeat_at": job.heartbeat_at, "finished_at": job.finished_at,
+            "exit_code": job.exit_code, "error": job.error}
 
 
 @router.post("/{insp_id}/agent", status_code=202)
 def start_agent(insp_id: int, db: Session = Depends(get_db), user: User = Depends(require(Role.VENDOR, Role.QC))):
     """Start the live QC agent: it joins the video call, guides the vendor and verifies frames itself.
-    Dev setup runs it as a subprocess; in production run app.agent.livekit_worker as its own service."""
+    The request is queued in the database; an agent runner (inside the API or a separate service, see
+    AGENT_RUNNER) starts it. Only one agent per inspection, even if vendor and QC press start together."""
     insp = get_inspection_for(db, insp_id, user)
     if insp.status != InspectionStatus.IN_PROGRESS:
         raise HTTPException(409, "Inspection is not in progress")
     if not video.livekit_enabled():
         raise HTTPException(503, "Video not configured - set LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET")
-    proc = _agents.get(insp_id)
-    if proc and proc.poll() is None:
-        return {"status": "already_running", "pid": proc.pid}
-    proc = subprocess.Popen([sys.executable, "-m", "app.agent.livekit_worker", "--inspection", str(insp_id)],
-                            cwd=_PROJECT_ROOT)
-    _agents[insp_id] = proc
-    return {"status": "started", "pid": proc.pid, "room": insp.video_room}
+    job, created = request_agent(db, insp.id, user.id)
+    return {"status": "started" if created else "already_running", "room": insp.video_room, **_job_out(job)}
 
 
 @router.get("/{insp_id}/agent")
 def agent_status(insp_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
     get_inspection_for(db, insp_id, user)
-    proc = _agents.get(insp_id)
-    if not proc:
+    job = latest_job(db, insp_id)
+    if job is None:
         return {"status": "not_started"}
-    code = proc.poll()
-    return {"status": "running" if code is None else "finished", "exit_code": code}
+    simple = {"requested": "starting", "running": "running"}.get(job.status, "finished")
+    return {"status": simple, **_job_out(job)}
 
 
 @router.post("/{insp_id}/checks/{check_no}/evidence", response_model=CheckOut)
