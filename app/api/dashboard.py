@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require
 from app.checklist import BY_NO
 from app.core.database import get_db
-from app.services import autopilot
+from app.services import autopilot, pilot
 from app.models import CheckStatus, Inspection, Role, User
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -42,3 +42,11 @@ def summary(db: Session = Depends(get_db), _: User = Depends(require(Role.QC, Ro
         "top_failing_checks": [{"check_no": n, "title": BY_NO[n].title, "fails": k}
                                for n, k in fails_by_check.most_common(10)],
     }
+
+
+@router.get("/ai-agreement")
+def ai_agreement(days: int | None = None, db: Session = Depends(get_db),
+                 _: User = Depends(require(Role.QC, Role.APPROVER, Role.ADMIN))):
+    """Pilot report (BRD section 10): system result vs QC's final decision per check, and which checks are ready
+    for automatic decisions. Optional ?days=N limits it to recent inspections."""
+    return pilot.agreement(db, days)

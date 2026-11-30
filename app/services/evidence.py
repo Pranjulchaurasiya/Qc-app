@@ -75,6 +75,7 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
     chk.reason = reason
     extracted.update(source=source, outcome={
         "status": status, "ai_status": outcome.status, "confidence": outcome.confidence,
+        "suggestion": outcome.suggestion, "ai_decided": outcome.ai_decided,
         "expected": outcome.expected, "observed": outcome.observed, "reason": reason})
     if review:
         extracted["replaced_review"] = review

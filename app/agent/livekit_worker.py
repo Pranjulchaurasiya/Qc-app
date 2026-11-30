@@ -29,6 +29,9 @@ class LiveKitMessenger:
         self.room = room
 
     async def send(self, msg: dict) -> None:
+        if not self.room.isconnected():   # call already ended: the last "skipped" / "done" have no one to go to
+            log.info("call ended, not sent: %s", msg.get("type"))
+            return
         log.info("-> %s", msg)
         try:
             await self.room.local_participant.publish_data(json.dumps(msg, default=str), reliable=True, topic=TOPIC)

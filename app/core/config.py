@@ -24,6 +24,12 @@ class Settings(BaseSettings):
     # an AI Pass / Fail is shown to QC as a suggestion (Manual Review). Rule-based results (barcode match,
     # Delta-E, measurements, counts, non-nominated supplier code) are not affected.
     ai_auto_decide: bool = False
+    # After the pilot, switch AI decisions on one check at a time, e.g. "2,3,5" (see the AI-vs-QC agreement report).
+    ai_auto_decide_checks: str = ""
+    # Pilot report: a check is "ready" for automatic decisions at this many QC-confirmed samples and agreement,
+    # and only with no case where the system said Pass but QC said Fail.
+    pilot_min_samples: int = 30
+    pilot_min_agreement: float = 0.95
 
     color_delta_e_max: float = 3.0
 

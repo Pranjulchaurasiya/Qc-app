@@ -33,6 +33,7 @@ class Outcome:
     reason: str
     extracted: dict = field(default_factory=dict)
     ai_decided: bool = False      # Pass / Fail came from the AI's judgement (see AI_AUTO_DECIDE)
+    suggestion: CheckStatus | None = None   # the system's own Pass / Fail before any "QC to confirm" (pilot report)
 
 
 def _norm(s: str) -> str:
@@ -99,11 +100,20 @@ def _ai_status(r: AIResult) -> CheckStatus:
     return from_ai(r.verdict, r.confidence)
 
 
+def auto_decide_allowed(check_no: int) -> bool:
+    """AI Pass / Fail decides on its own only when switched on for all checks or for this check (after the pilot)."""
+    if settings.ai_auto_decide:
+        return True
+    return str(check_no) in {p.strip() for p in settings.ai_auto_decide_checks.split(",") if p.strip()}
+
+
 def run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp: CheckInputs) -> Outcome:
     out = _run_check(db, insp, check, frame, inp)
+    if out.status in (CheckStatus.PASS, CheckStatus.FAIL):
+        out.suggestion = out.status   # kept for the pilot report even when QC has to confirm it
     # BRD section 10: automatic decisions only after validation against real inspections. Until the
-    # pilot sets AI_AUTO_DECIDE=true, the AI's Pass / Fail is shown to QC as a suggestion.
-    if out.ai_decided and out.status in (CheckStatus.PASS, CheckStatus.FAIL) and not settings.ai_auto_decide:
+    # pilot switches a check on (AI_AUTO_DECIDE / AI_AUTO_DECIDE_CHECKS), the AI's Pass / Fail is a suggestion.
+    if out.ai_decided and out.status in (CheckStatus.PASS, CheckStatus.FAIL) and not auto_decide_allowed(check.no):
         out.reason = f"AI suggests {out.status.upper()} - QC to confirm. {out.reason}"
         out.status = CheckStatus.MANUAL_REVIEW
     return out
