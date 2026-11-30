@@ -161,6 +161,7 @@ class CheckResult(Base):
 
     inspection: Mapped[Inspection] = relationship(back_populates="checks")
     evidence: Mapped[list["Evidence"]] = relationship(back_populates="check", cascade="all, delete-orphan")
+    documents: Mapped[list["CheckDocument"]] = relationship(cascade="all, delete-orphan", order_by="CheckDocument.id")
 
 
 class Evidence(Base):
@@ -172,3 +173,17 @@ class Evidence(Base):
     extracted: Mapped[dict] = mapped_column(JSON, default=dict)  # barcode values, OCR text, delta-E, AI raw result
 
     check: Mapped[CheckResult] = relationship(back_populates="evidence")
+
+
+class CheckDocument(Base):
+    """Supporting document for a check (BRD 4D: carton grade / dimensions / board strength test report, or any
+    certificate). Kept apart from Evidence: it is not a camera capture and is never judged by the system."""
+    __tablename__ = "check_documents"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    check_result_id: Mapped[int] = mapped_column(ForeignKey("check_results.id"), index=True)
+    file_path: Mapped[str] = mapped_column(String(512))
+    filename: Mapped[str] = mapped_column(String(128))
+    content_type: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str] = mapped_column(Text, default="")
+    uploaded_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

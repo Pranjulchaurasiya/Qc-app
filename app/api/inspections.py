@@ -15,9 +15,9 @@ from app.api.deps import current_user, get_inspection_for, get_po_for, require
 from app.checklist import BY_NO, CHECKLIST
 from app.core.config import settings
 from app.core.database import get_db
-from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
+from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
 from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ReviewIn, VideoTokenOut
-from app.services import autopilot, report, storage, uploads, video
+from app.services import alerts, autopilot, report, storage, uploads, video
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence
 from app.services.verification import CheckInputs, applicable_references, required_inputs
@@ -193,11 +193,14 @@ def review_check(insp_id: int, check_no: int, body: ReviewIn, db: Session = Depe
     chk = _check(insp, check_no)
     if body.status == "pass" and not chk.evidence:
         raise HTTPException(422, "Cannot pass a check without evidence")
+    previous_status = chk.status
     chk.status = body.status
     chk.reviewer_id = user.id
     chk.reviewer_comment = body.comment
     chk.corrective_action = body.corrective_action
     db.commit()
+    if BY_NO[check_no].critical and body.status == CheckStatus.FAIL and previous_status != CheckStatus.FAIL:
+        alerts.notify_critical(insp, check_no, body.comment or chk.reason, by=user.full_name or user.username)
     return _out(insp)
 
 
@@ -224,6 +227,39 @@ def final_decision(insp_id: int, body: DecisionIn, db: Session = Depends(get_db)
     insp.decided_at = datetime.now(timezone.utc)
     db.commit()
     return _out(insp)
+
+
+@router.post("/{insp_id}/checks/{check_no}/documents", response_model=CheckOut, status_code=201)
+def upload_document(insp_id: int, check_no: int, file: UploadFile = File(..., description="PDF, JPEG or PNG"),
+                    note: str = Form("", max_length=500), db: Session = Depends(get_db),
+                    user: User = Depends(require(Role.VENDOR, Role.QC, Role.APPROVER))):
+    """Attach a supporting document to a check (BRD 4D: carton grade / dimensions / board strength test report,
+    or any certificate). QC reads it when deciding; the system never judges it."""
+    insp = get_inspection_for(db, insp_id, user)
+    if insp.status not in (InspectionStatus.IN_PROGRESS, InspectionStatus.SUBMITTED):
+        raise HTTPException(409, "Inspection already decided")
+    chk = _check(insp, check_no)
+    data, ext, content_type = uploads.read_document(file)
+    path = storage.save_file(data, f"documents/{insp.id}/{check_no}", ext)
+    name = _safe_name(Path(file.filename or f"document{ext}").stem)[:100] + ext
+    chk.documents.append(CheckDocument(file_path=path, filename=name, content_type=content_type,
+                                       note=note.strip(), uploaded_by_id=user.id))
+    db.commit()
+    return _check_out(chk, insp)
+
+
+@router.get("/{insp_id}/documents/{doc_id}")
+def get_document(insp_id: int, doc_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    insp = get_inspection_for(db, insp_id, user)
+    doc = db.get(CheckDocument, doc_id)
+    if not doc or doc.check_result_id not in {c.id for c in insp.checks}:
+        raise HTTPException(404, "Document not found")
+    try:
+        data = storage.read_file(doc.file_path)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Document file missing from storage")
+    return Response(data, media_type=doc.content_type,
+                    headers={"Content-Disposition": f'attachment; filename="{doc.filename}"'})
 
 
 @router.post("/autopilot/run")

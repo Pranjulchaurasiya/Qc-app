@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.checklist import BY_NO
 from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus
-from app.services import storage
+from app.services import alerts, storage
 from app.services.verification import CheckInputs, Outcome, run_check
 
 
@@ -60,6 +60,7 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
         extracted = {"error": str(e)}
 
     db.refresh(chk)
+    previous_status = chk.status
     review = _take_review(chk)
     status = outcome.status
     reason = outcome.reason
@@ -81,4 +82,6 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
         extracted["replaced_review"] = review
     chk.evidence.append(Evidence(file_path=path, extracted=extracted))
     db.commit()
+    if BY_NO[check_no].critical and status == CheckStatus.FAIL and previous_status != CheckStatus.FAIL:
+        alerts.notify_critical(insp, check_no, reason)   # BRD 4C: escalate critical mismatches to the QC authority
     return chk

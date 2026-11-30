@@ -163,11 +163,8 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
                 if ref is None:
                     missing = _manual("Approved sealer", f"No '{check.reference_kind}' reference uploaded.", quality=q)
                     return _inner_pack(insp, inp, missing) if check.no == 15 else missing
-                task = f"Compare the live frame with the approved reference for: {check.title}. Check design, placement, color, size and visible defects."
-                if check.no == 12:
-                    task += " Judge only what is visible; composition and hand-feel cannot be judged on video."
-                if check.no == 15:
-                    task += " Check the packing method, the contents and the labels."
+                task = (f"Compare the live frame with the approved reference for: {check.title}. "
+                        + _VISUAL_POINTS.get(check.no, "Check design, placement, color, size and visible defects."))
             else:
                 task = "Inspect for creases, shine marks, burns, stains and other visible ironing / finishing defects."
             r = ai.analyze(VisionTask(check.title, task, frame, ref))
@@ -190,6 +187,18 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
             return _nominated_vendor(db, insp, check, frame, inp, q)
 
     raise ValueError(f"Unhandled method {check.method}")
+
+
+# What the AI must compare for each visual check - the points listed in BRD section 3 / 4C.
+_VISUAL_POINTS = {
+    4: "Check label presence, placement, branding and readable details.",
+    7: "Check all visible trims, buttons, accessories and other components: type, color, size, placement and defects.",
+    11: "Check print design, placement, color, size and visible print defects.",
+    12: "Check visible fabric appearance, texture, pattern and construction. Judge only what is visible; "
+        "composition and hand-feel cannot be judged on video.",
+    13: "Check embroidery / applique design, placement, color, size, stitching quality and visible defects.",
+    15: "Check the inner packing method, contents, labels and how the pieces are packed.",
+}
 
 
 def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: dict) -> Outcome:
@@ -403,7 +412,7 @@ def _nominated_vendor(db: Session, insp: Inspection, check: CheckDef, frame: byt
                            extracted, ai_decided=True)
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, observed,
                        f"Nominated supplier {name}. {marks_note} Carton grade, dimensions and board strength need QC "
-                       f"confirmation or a test report. Visual: {r.reason}", extracted)
+                       f"confirmation or an attached test report (supporting document). Visual: {r.reason}", extracted)
 
     if not batch:  # BRD 18-20: supplier *and batch* details are verified
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, observed,
@@ -438,8 +447,8 @@ def _supplier_from_db(check: CheckDef, po, lot: po_data.SupplierLot, allowed: di
     status = _ai_status(r)
     if check.vendor_category == "carton" and status != CheckStatus.FAIL:   # BRD 4D: never auto-passes
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, text,
-                       f"{match_note}. Carton grade, dimensions and board strength need QC confirmation or a test "
-                       f"report. Visual: {r.reason}", extracted)
+                       f"{match_note}. Carton grade, dimensions and board strength need QC confirmation or an attached test "
+                       f"report (supporting document). Visual: {r.reason}", extracted)
     return Outcome(status, r.confidence, expected, text, f"{match_note}. Visual: {r.reason}", extracted, ai_decided=True)
 
 

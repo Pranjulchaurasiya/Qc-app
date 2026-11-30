@@ -215,6 +215,12 @@ class EvidenceOut(ORM):
     extracted: dict
 
 
+class DocumentOut(ORM):
+    id: int
+    filename: str
+    note: str
+
+
 class CheckOut(ORM):
     check_no: int
     sample_no: int = 1
@@ -225,6 +231,7 @@ class CheckOut(ORM):
     input_fields: list[str] = []
     evidence_count: int = 0
     evidence_ids: list[int] = []
+    documents: list[DocumentOut] = []   # supporting documents (BRD 4D)
     status: str
     ai_status: str | None
     confidence: float | None

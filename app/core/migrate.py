@@ -21,6 +21,7 @@ log = logging.getLogger("qc.migrate")
 BASELINE = "0001"
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 _ADDED_AFTER_BASELINE = {("check_results", "sample_no")}   # columns later migrations add; never pre-create them
+_TABLES_AFTER_BASELINE = {"check_documents"}             # tables later migrations create
 
 
 def _config() -> Config:
@@ -38,7 +39,8 @@ def upgrade_database(bind: Engine | None = None) -> None:
     with bind.begin() as connection:
         cfg.attributes["connection"] = connection
         if existing and "alembic_version" not in existing:
-            missing = [t for name, t in Base.metadata.tables.items() if name not in existing]
+            missing = [t for name, t in Base.metadata.tables.items()
+                       if name not in existing and name not in _TABLES_AFTER_BASELINE]
             if any((t.name, c.name) in _ADDED_AFTER_BASELINE for t in missing for c in t.columns):
                 raise RuntimeError("Unexpected database state: core tables missing - restore a backup or start fresh")
             if missing:

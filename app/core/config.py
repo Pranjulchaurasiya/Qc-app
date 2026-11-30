@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     # Autopilot (senior-approved safe version): when QC is not available, a fully clean submitted inspection
     # is approved by the system after AUTOPILOT_WAIT_HOURS without QC action. Fail / Manual Review / critical
     # always wait for QC. Enable only after the pilot on real garments.
+    # Escalation (BRD 4C): POST a message here when a critical check fails, e.g. a Teams / Slack incoming webhook.
+    alert_webhook_url: str = ""
+
     autopilot_enabled: bool = False
     autopilot_wait_hours: float = 24.0
     autopilot_check_minutes: float = 10.0

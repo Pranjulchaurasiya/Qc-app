@@ -41,3 +41,19 @@ def read_image(upload: UploadFile) -> tuple[bytes, str]:
     limit = int(settings.max_upload_mb * 1024 * 1024)
     data = upload.file.read(limit + 1)
     return data, check_image(data)
+
+
+DOC_TYPES = {".pdf": "application/pdf", ".jpg": "image/jpeg", ".png": "image/png"}
+
+
+def read_document(upload: UploadFile) -> tuple[bytes, str, str]:
+    """A supporting document (test report, certificate): PDF, JPEG or PNG, checked from the content.
+    Returns (bytes, extension, content type)."""
+    limit = int(settings.max_upload_mb * 1024 * 1024)
+    data = upload.file.read(limit + 1)
+    if data[:5] == b"%PDF-":
+        if len(data) > limit:
+            raise HTTPException(413, f"Document is larger than {settings.max_upload_mb:g} MB")
+        return data, ".pdf", DOC_TYPES[".pdf"]
+    ext = check_image(data)   # raises 413 / 415 / 422 for anything else
+    return data, ext, DOC_TYPES[ext]

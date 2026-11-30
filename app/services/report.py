@@ -151,6 +151,15 @@ def build_excel(insp: Inspection, history: list[Inspection], extras: ReportExtra
             Alignment(wrap_text=True, vertical="top")
         _xl_image(refs, ref.file_path, f"C{row}", row)
 
+    # Supporting documents (BRD 4D test reports, certificates) - listed; the files are downloaded from the app
+    docs = wb.create_sheet("Supporting documents")
+    docs.append(["Check", "Checklist point", "Document", "Note", "Uploaded"])
+    for chk in insp.checks:
+        for d in getattr(chk, "documents", None) or []:
+            row = docs.max_row + 1
+            for c, v in enumerate([chk.check_no, BY_NO[chk.check_no].title, d.filename, d.note, _when(d.uploaded_at)], 1):
+                _put(docs, row, c, v)
+
     hist = wb.create_sheet("Reinspection history")
     hist.append(["Inspection ID", "Created", "Status", "Decided", "Closure date", "Note"])
     for r, h in enumerate(history, 2):
@@ -283,6 +292,18 @@ def build_pdf(insp: Inspection, history: list[Inspection], extras: ReportExtras 
     if evidence:
         _section(pdf, "Captured evidence (every attempt)")
         _images(pdf, [(f"Check {cap}", path) for cap, path in evidence])
+
+    documents = [(chk, d) for chk in insp.checks for d in (getattr(chk, "documents", None) or [])]
+    if documents:
+        _section(pdf, "Supporting documents")
+        with pdf.table(col_widths=(14, 70, 70, 90, 30), text_align="LEFT") as table:
+            r = table.row()
+            for name in ("Check", "Checklist point", "Document", "Note", "Uploaded"):
+                r.cell(name)
+            for chk, d in documents:
+                r = table.row()
+                for v in (chk.check_no, BY_NO[chk.check_no].title, d.filename, d.note, _when(d.uploaded_at)):
+                    r.cell(_latin1(v))
 
     _section(pdf, "Reinspection history")
     with pdf.table(col_widths=(25, 35, 40, 35, 35, 100), text_align="LEFT") as table:

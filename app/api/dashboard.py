@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import require
 from app.checklist import BY_NO
 from app.core.database import get_db
-from app.services import autopilot, pilot
+from app.services import alerts, autopilot, pilot
+from app.services import vendor_performance as vendor_performance_report
 from app.models import CheckStatus, Inspection, Role, User
 
 router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
@@ -50,3 +51,18 @@ def ai_agreement(days: int | None = None, db: Session = Depends(get_db),
     """Pilot report (BRD section 10): system result vs QC's final decision per check, and which checks are ready
     for automatic decisions. Optional ?days=N limits it to recent inspections."""
     return pilot.agreement(db, days)
+
+
+@router.get("/alerts")
+def open_alerts(db: Session = Depends(get_db), _: User = Depends(require(Role.QC, Role.APPROVER, Role.ADMIN))):
+    """What QC / approvers must act on now (BRD 4C escalation): open inspections with a failed critical check,
+    and submitted inspections waiting for a decision (longest waiting first)."""
+    return alerts.open_alerts(db)
+
+
+@router.get("/vendor-performance")
+def vendor_performance(days: int | None = None, db: Session = Depends(get_db),
+                       _: User = Depends(require(Role.QC, Role.APPROVER, Role.ADMIN))):
+    """Vendor performance (BRD Phase 4): pass rate, first-time-right, critical failures, most-failed checks and a
+    30-day trend per vendor, weakest first. Optional ?days=N limits it to recent inspections."""
+    return vendor_performance_report.report(db, days)

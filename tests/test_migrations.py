@@ -4,7 +4,11 @@ import pytest
 from alembic import command
 from sqlalchemy import create_engine, inspect, text
 
+from alembic.script import ScriptDirectory
+
 from app.core.migrate import BASELINE, _config, upgrade_database
+
+HEAD = ScriptDirectory.from_config(_config()).get_current_head()
 
 
 @pytest.fixture
@@ -34,9 +38,9 @@ def test_new_database_gets_every_table(engine):
     upgrade_database(engine)
     tables = set(inspect(engine).get_table_names())
     assert {"users", "purchase_orders", "inspections", "check_results", "evidence", "po_suppliers",
-            "asn_shipments", "alembic_version"} <= tables
+            "asn_shipments", "check_documents", "alembic_version"} <= tables
     assert "sample_no" in _columns(engine, "check_results")
-    assert _version(engine) == "0002"
+    assert _version(engine) == HEAD
 
 
 def _old_database(engine, drop_tables=()):
@@ -62,7 +66,7 @@ def _old_database(engine, drop_tables=()):
 def test_existing_database_is_marked_baseline_and_keeps_its_data(engine):
     _old_database(engine)
     upgrade_database(engine)
-    assert _version(engine) == "0002"
+    assert _version(engine) == HEAD
     with engine.connect() as conn:   # old rows survive and get sample 1
         assert conn.execute(text("select check_no, status, sample_no from check_results")).one() == (8, "pass", 1)
 
@@ -71,13 +75,13 @@ def test_older_database_missing_new_tables_gets_them(engine):
     _old_database(engine, drop_tables=("po_suppliers", "asn_shipments"))   # made before those tables existed
     upgrade_database(engine)
     assert {"po_suppliers", "asn_shipments"} <= set(inspect(engine).get_table_names())
-    assert _version(engine) == "0002"
+    assert _version(engine) == HEAD
 
 
 def test_running_twice_changes_nothing(engine):
     upgrade_database(engine)
     upgrade_database(engine)
-    assert _version(engine) == "0002"
+    assert _version(engine) == HEAD
 
 
 def test_downgrade_removes_sample_no(engine):
