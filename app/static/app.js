@@ -426,8 +426,10 @@ async function openLocalCamera() {
   if (S.stream) S.stream.getTracks().forEach((t) => t.stop());
   if (!navigator.mediaDevices?.getUserMedia) { toast("Camera needs HTTPS or localhost"); return; }
   try {
-    S.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: S.facing }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    const video = (facingMode) => ({ video: { facingMode, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    // "exact" makes phones really switch; fall back to "ideal" on devices with only one camera
+    S.stream = await navigator.mediaDevices.getUserMedia(video({ exact: S.facing }))
+      .catch(() => navigator.mediaDevices.getUserMedia(video({ ideal: S.facing })));
     $("#cam").srcObject = S.stream; $("#video-placeholder").hidden = true;
   } catch (e) { toast(`Camera: ${e.message}`); $("#video-placeholder").textContent = "Camera blocked – allow camera access"; }
 }
@@ -482,10 +484,17 @@ $("#btn-skip").onclick = () => {
 $("#btn-help").onclick = () => { sendMsg({ type: "help", check_no: S.current }); toast(S.mode === "live" ? "QC team notified" : "Help needs a live video call"); };
 $("#btn-camera").onclick = async () => {
   S.facing = S.facing === "environment" ? "user" : "environment";
-  if (S.mode === "live" && S.room) {
-    await S.room.localParticipant.setCameraEnabled(false);
-    await S.room.localParticipant.setCameraEnabled(true, { facingMode: S.facing, resolution: { width: 1920, height: 1080, frameRate: 30 } });
-  } else if (S.mode === "local") await openLocalCamera();
+  const opts = { facingMode: S.facing, resolution: { width: 1920, height: 1080, frameRate: 30 } };
+  try {
+    if (S.mode === "live" && S.room) {
+      // Turning the camera off and on only un-mutes the same track (the new facing mode is ignored),
+      // so restart the published track with the other camera instead.
+      const pub = S.room.localParticipant.getTrackPublication(window.LivekitClient.Track.Source.Camera);
+      if (pub?.track) await pub.track.restartTrack(opts);
+      else await S.room.localParticipant.setCameraEnabled(true, opts);
+    } else if (S.mode === "local") await openLocalCamera();
+    toast(S.facing === "user" ? "Front camera" : "Back camera");
+  } catch (e) { toast(`Could not switch camera: ${e.message}`); }
 };
 $("#btn-submit").onclick = async () => {
   try {
