@@ -18,9 +18,12 @@ class Settings(BaseSettings):
     max_upload_mb: float = 10.0          # largest photo accepted (evidence frame or reference)
     max_image_pixels: int = 40_000_000   # larger images are refused before decoding (decompression bombs)
 
-    ai_provider: str = "mock"  # "mock" | "claude"
+    ai_provider: str = "mock"  # "mock" | "claude" | "gemini"
     anthropic_api_key: str = ""        # read from .env here: the Anthropic SDK itself does not read .env
     anthropic_model: str = "claude-opus-5-5"
+    gemini_api_key: str = ""           # AI_PROVIDER=gemini; read from .env, sent only in a request header
+    gemini_model: str = "gemini-3.8-flash"   # chosen on real design-8040 photos (2026-12-01)
+    gemini_max_output_tokens: int = 8192   # includes the model's thinking; stops runaway answers
     ai_timeout_s: float = 60.0         # per AI call; a hung call must not block the inspection
     ai_max_retries: int = 2            # SDK retries on network errors, 429 and 5xx
     ai_confidence_threshold: float = 0.80

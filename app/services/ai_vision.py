@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Literal, Protocol
@@ -137,23 +138,86 @@ _SCHEMA = {
 }
 
 
-def _image_block(data: bytes) -> dict:
+def _jpeg_b64(data: bytes) -> str:
     img = Image.open(io.BytesIO(data)).convert("RGB")
     img.thumbnail((1568, 1568))  # larger images cost more tokens without helping
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=90)
-    return {
-        "type": "image",
-        "source": {"type": "base64", "media_type": "image/jpeg",
-                   "data": base64.standard_b64encode(buf.getvalue()).decode()},
-    }
+    return base64.standard_b64encode(buf.getvalue()).decode()
+
+
+# Provider-neutral request content: ("text", str) or ("image", jpeg bytes), in order.
+Part = tuple[str, object]
+
+
+def _task_parts(task: VisionTask) -> list[Part]:
+    parts: list[Part] = []
+    if task.reference:
+        parts += [("text", "APPROVED REFERENCE (PPS / sealer):"), ("image", task.reference)]
+    parts += [("text", "LIVE FRAME from the vendor's video call:"), ("image", task.frame)]
+    prompt = f"Checklist point: {task.check_title}\nTask: {task.instruction}"
+    if task.context:
+        prompt += f"\nPO data: {json.dumps(task.context)}"
+    return parts + [("text", prompt)]
+
+
+def _failure_parts(failure: FailureContext) -> list[Part]:
+    parts: list[Part] = []
+    if failure.reference:
+        parts += [("text", "APPROVED REFERENCE:"), ("image", failure.reference)]
+    if failure.frame:
+        parts += [("text", "LATEST CAPTURE:"), ("image", failure.frame)]
+    facts = {"check": failure.check_title, "method": failure.check_method, "expected": failure.expected,
+             "observed": failure.observed, "system_reason": failure.reason, "attempts": failure.attempts,
+             "po": failure.po}
+    return parts + [("text", "Failed QC check - find the root cause:\n" + json.dumps(facts, default=str))]
+
+
+def _clamp(x) -> float:
+    return max(0.0, min(1.0, float(x)))
+
+
+def _to_result(data: dict | str) -> AIResult:
+    """Structured answer -> AIResult. Anything malformed becomes "unsure" (QC decides), never a guess."""
+    if isinstance(data, str):
+        return AIResult.unsure(data)
+    try:
+        verdict = data["verdict"]
+        if verdict not in ("pass", "fail", "unsure"):
+            raise ValueError(verdict)
+        failed = verdict == "fail"   # root cause only belongs to a fail
+        cause = (data.get("cause_category") or "") if failed else ""
+        return AIResult(verdict=verdict, confidence=_clamp(data["confidence"]),
+                        observed_text=str(data.get("observed_text") or ""), reason=str(data.get("reason") or ""),
+                        defects=[str(d) for d in data.get("defects") or []],
+                        cause_category=cause if cause in CAUSES else ("other" if cause else ""),
+                        likely_cause=str(data.get("likely_cause") or "") if failed else "",
+                        suggestion=str(data.get("suggestion") or "") if failed else "")
+    except (KeyError, TypeError, ValueError):
+        return AIResult.unsure("AI returned an incomplete result - verify manually.")
+
+
+def _to_rca(data: dict | str) -> RCAResult | None:
+    if isinstance(data, str):
+        log.warning("root-cause analysis not available: %s", data)
+        return None
+    try:
+        cause = data["cause_category"] if data["cause_category"] in CAUSES else "other"
+        return RCAResult(cause, str(data["likely_cause"]), str(data["evidence"]), str(data["vendor_action"]),
+                         str(data["qc_action"]), _clamp(data["confidence"]))
+    except (KeyError, TypeError, ValueError):
+        log.warning("root-cause analysis returned an incomplete result")
+        return None
 
 
 class NotConfiguredProvider:
-    """AI_PROVIDER=claude but no API key: say so on every check instead of failing with an auth error."""
+    """AI provider chosen but no API key: say so on every check instead of failing with an auth error."""
+
+    def __init__(self, provider: str = "claude", key_name: str = "ANTHROPIC_API_KEY") -> None:
+        self.message = f"AI_PROVIDER={provider} but {key_name} is not set - QC must verify manually."
 
     def analyze(self, task: VisionTask) -> AIResult:
-        return AIResult.unsure("AI_PROVIDER=claude but ANTHROPIC_API_KEY is not set - QC must verify manually.")
+        return AIResult.unsure(self.message)
 
     def explain(self, failure: FailureContext) -> RCAResult | None:
         return None
@@ -161,6 +225,10 @@ class NotConfiguredProvider:
 
 def _api_key() -> str:
     return settings.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY", "")
+
+
+def _gemini_key() -> str:
+    return settings.gemini_api_key or os.environ.get("GEMINI_API_KEY", "")
 
 
 class ClaudeProvider:
@@ -171,45 +239,16 @@ class ClaudeProvider:
                                           max_retries=settings.ai_max_retries)
 
     def analyze(self, task: VisionTask) -> AIResult:
-        content: list[dict] = []
-        if task.reference:
-            content += [{"type": "text", "text": "APPROVED REFERENCE (PPS / sealer):"}, _image_block(task.reference)]
-        content += [{"type": "text", "text": "LIVE FRAME from the vendor's video call:"}, _image_block(task.frame)]
-        prompt = f"Checklist point: {task.check_title}\nTask: {task.instruction}"
-        if task.context:
-            prompt += f"\nPO data: {json.dumps(task.context)}"
-        content.append({"type": "text", "text": prompt})
-
-        data = self._call(_SYSTEM, content, _SCHEMA)
-        if isinstance(data, str):
-            return AIResult.unsure(data)
-        return AIResult(
-            verdict=data["verdict"],
-            confidence=max(0.0, min(1.0, float(data["confidence"]))),
-            observed_text=data["observed_text"],
-            reason=data["reason"],
-            defects=data["defects"],
-            cause_category=data.get("cause_category", ""),
-            likely_cause=data.get("likely_cause", ""),
-            suggestion=data.get("suggestion", ""),
-        )
+        return _to_result(self._call(_SYSTEM, self._content(_task_parts(task)), _SCHEMA))
 
     def explain(self, failure: FailureContext) -> RCAResult | None:
-        content: list[dict] = []
-        if failure.reference:
-            content += [{"type": "text", "text": "APPROVED REFERENCE:"}, _image_block(failure.reference)]
-        if failure.frame:
-            content += [{"type": "text", "text": "LATEST CAPTURE:"}, _image_block(failure.frame)]
-        facts = {"check": failure.check_title, "method": failure.check_method, "expected": failure.expected,
-                 "observed": failure.observed, "system_reason": failure.reason, "attempts": failure.attempts,
-                 "po": failure.po}
-        content.append({"type": "text", "text": "Failed QC check - find the root cause:\n" + json.dumps(facts, default=str)})
-        data = self._call(_RCA_SYSTEM, content, _RCA_SCHEMA)
-        if isinstance(data, str):
-            log.warning("root-cause analysis not available: %s", data)
-            return None
-        return RCAResult(data["cause_category"], data["likely_cause"], data["evidence"], data["vendor_action"],
-                         data["qc_action"], max(0.0, min(1.0, float(data["confidence"]))))
+        return _to_rca(self._call(_RCA_SYSTEM, self._content(_failure_parts(failure)), _RCA_SCHEMA))
+
+    @staticmethod
+    def _content(parts: list[Part]) -> list[dict]:
+        return [{"type": "text", "text": v} if k == "text" else
+                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _jpeg_b64(v)}}
+                for k, v in parts]
 
     def _call(self, system: str, content: list[dict], schema: dict) -> dict | str:
         """One structured Claude call. Returns the parsed JSON, or a short reason it is not available."""
@@ -243,12 +282,106 @@ class ClaudeProvider:
             return "AI returned an unreadable result - verify manually."
 
 
+def _gemini_schema(schema: dict) -> dict:
+    """JSON schema -> Gemini response schema (OpenAPI subset: no additionalProperties; enum values must not be
+    empty, so an enum that allows "" becomes plain text - _to_result checks the value)."""
+    out = {k: v for k, v in schema.items() if k != "additionalProperties"}
+    if "" in out.get("enum", []):
+        del out["enum"]
+    if "properties" in out:
+        out["properties"] = {k: _gemini_schema(v) for k, v in out["properties"].items()}
+    if "items" in out:
+        out["items"] = _gemini_schema(out["items"])
+    return out
+
+
+class GeminiProvider:
+    """Google Gemini over its REST API (httpx, no extra SDK). Same prompts, schema and rules as Claude:
+    the AI only looks and reads; verification.py decides."""
+    URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+    def __init__(self, api_key: str, client=None) -> None:
+        import httpx
+        self._httpx = httpx
+        self.api_key = api_key
+        self.client = client or httpx.Client(timeout=settings.ai_timeout_s)
+
+    def analyze(self, task: VisionTask) -> AIResult:
+        return _to_result(self._call(_SYSTEM, _task_parts(task), _SCHEMA))
+
+    def explain(self, failure: FailureContext) -> RCAResult | None:
+        return _to_rca(self._call(_RCA_SYSTEM, _failure_parts(failure), _RCA_SCHEMA))
+
+    def _call(self, system: str, parts: list[Part], schema: dict) -> dict | str:
+        """One structured Gemini call. Returns the parsed JSON, or a short reason it is not available."""
+        httpx = self._httpx
+        body = {
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [
+                {"text": v} if k == "text" else {"inlineData": {"mimeType": "image/jpeg", "data": _jpeg_b64(v)}}
+                for k, v in parts]}],
+            # maxOutputTokens: a runaway answer (seen with gemini-2.5-flash repeating text) stops quickly with
+            # MAX_TOKENS -> Manual Review, instead of running into the timeout three times
+            "generationConfig": {"responseMimeType": "application/json", "responseSchema": _gemini_schema(schema),
+                                 "temperature": 0, "maxOutputTokens": settings.gemini_max_output_tokens},
+        }
+        url = self.URL.format(model=settings.gemini_model)
+        headers = {"x-goog-api-key": self.api_key}   # header, never in the URL (URLs end up in logs)
+        resp = None
+        for attempt in range(settings.ai_max_retries + 1):
+            last = attempt == settings.ai_max_retries
+            try:
+                resp = self.client.post(url, json=body, headers=headers)
+            except httpx.TimeoutException:
+                if last:
+                    return f"AI did not answer within {settings.ai_timeout_s:g}s - verify manually."
+                continue
+            except httpx.HTTPError:
+                if last:
+                    return "AI unreachable - verify manually."
+                continue
+            if resp.status_code in (429, 500, 502, 503, 504) and not last:
+                time.sleep(min(2 ** attempt, 8))
+                continue
+            break
+        if resp.status_code == 429:
+            return "AI rate limited - retry or verify manually."
+        if resp.status_code != 200:
+            log.warning("Gemini error %s: %s", resp.status_code, resp.text[:300])
+            return f"AI error {resp.status_code} - verify manually."
+        try:
+            data = resp.json()
+        except ValueError:
+            return "AI returned an unreadable result - verify manually."
+        block = (data.get("promptFeedback") or {}).get("blockReason")
+        if block:
+            return f"AI refused the image ({block}) - verify manually."
+        cand = (data.get("candidates") or [{}])[0]
+        if cand.get("finishReason") not in (None, "STOP"):
+            return f"AI stopped early ({cand.get('finishReason')}) - verify manually."
+        text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts", [])
+                       if not p.get("thought"))
+        if not text:
+            return "AI returned no result - verify manually."
+        try:
+            out = json.loads(text)
+        except ValueError:
+            return "AI returned an unreadable result - verify manually."
+        return out if isinstance(out, dict) else "AI returned an unreadable result - verify manually."
+
+
 @lru_cache
 def get_provider() -> VisionProvider:
     if settings.ai_provider == "claude":
         key = _api_key()
         if not key:
             log.warning("AI_PROVIDER=claude but ANTHROPIC_API_KEY is not set - all AI checks go to Manual Review")
-            return NotConfiguredProvider()
+            return NotConfiguredProvider("claude", "ANTHROPIC_API_KEY")
         return ClaudeProvider(key)
+    if settings.ai_provider == "gemini":
+        key = _gemini_key()
+        if not key:
+            log.warning("AI_PROVIDER=gemini but GEMINI_API_KEY is not set - all AI checks go to Manual Review")
+            return NotConfiguredProvider("gemini", "GEMINI_API_KEY")
+        return GeminiProvider(key)
     return MockProvider()

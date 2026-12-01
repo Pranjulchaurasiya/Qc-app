@@ -6,6 +6,8 @@ _tmp = tempfile.mkdtemp(prefix="qc-test-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["STORAGE_DIR"] = f"{_tmp}/storage"
 os.environ["AI_PROVIDER"] = "mock"
+os.environ["GEMINI_API_KEY"] = ""          # never call the real AI from tests, even with a key in .env
+os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["AUTH_ENABLED"] = "true"   # tests cover login + permissions; test_no_auth switches it off
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 os.environ["SEED_DEMO_DATA"] = "true"
