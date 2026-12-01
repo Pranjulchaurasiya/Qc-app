@@ -180,6 +180,16 @@ def test_packing_list_needs_asn_quantity(ai, auto):
     assert out.status == CheckStatus.MANUAL_REVIEW and "more than PO quantity" in out.reason
 
 
+def test_packing_list_article_with_leading_zeros(ai, auto):
+    """Real packing list (2026-12-01) prints article 1122111417002 as 000001122111417002."""
+    ship = [SimpleNamespace(asn_number="ASN-1", shipped_qty=500)]
+    ai("PO-1 ASN-1 ARTICLE_NO: 000001122111417001, 000001122111417002 NAVY M TOTAL 500")
+    assert _run(14, _insp(article_number="1122111417002", shipments=ship)).status == CheckStatus.PASS
+    out = _run(14, _insp(article_number="1122111417009", shipments=ship))       # other article: still flagged
+    assert out.status == CheckStatus.MANUAL_REVIEW and "article" in out.reason
+    assert not verification._contains("1122111417002", "11221114170020")      # whole number only
+
+
 # ---------- checks 8, 10: display cross-check ----------
 
 def test_weight_display_cross_check(ai):

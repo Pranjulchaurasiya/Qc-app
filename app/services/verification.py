@@ -62,6 +62,8 @@ def _contains(expected: str, observed: str) -> bool:
     words = _tokens(observed)
     if not target:
         return False
+    if target.isdigit() and any(w.isdigit() and w.lstrip("0") == target.lstrip("0") for w in words):
+        return True   # numeric codes: SAP prints article 1122111417002 as 000001122111417002
     for i in range(len(words)):
         joined = ""
         for word in words[i:]:
