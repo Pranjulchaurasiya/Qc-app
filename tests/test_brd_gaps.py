@@ -85,6 +85,14 @@ def test_check6_extra_or_duplicate_code_is_flagged(ai):
     assert out.status == CheckStatus.MANUAL_REVIEW and "Extra / duplicate" in out.reason
 
 
+def test_check6_brand_website_qr_is_not_an_extra_code(ai):
+    """Real V2 hang tags (2026-12-01) carry a QR with the website link; it must not send a correct tag to QC."""
+    ai(f"ART-77 / ST-9 {TAF} NAVY BLUE M")
+    out = _run(6, codes=[BAR, TAF, "http://v2retail.com/", "www.v2retail.com"])
+    assert out.status == CheckStatus.PASS and "Extra" not in out.reason
+    assert "http" not in out.observed
+
+
 def test_check6_only_taffeta_seen_is_unable_to_read_not_fail(ai):
     ai("")
     out = _run(6, codes=[TAF])

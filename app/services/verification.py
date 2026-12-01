@@ -40,6 +40,14 @@ def _norm(s: str) -> str:
     return "".join((s or "").split()).casefold()
 
 
+_WEB_LINK = re.compile(r"^(https?://|www\.)", re.IGNORECASE)
+
+
+def _is_web_link(code: str) -> bool:
+    """Brand website QR printed on every tag (e.g. http://v2retail.com/) - not a product identifier."""
+    return bool(_WEB_LINK.match(code.strip()))
+
+
 def _tokens(s: str) -> list[str]:
     return re.findall(r"[0-9a-z]+", (s or "").casefold())
 
@@ -239,10 +247,12 @@ def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: 
 def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: CheckInputs, q: dict) -> Outcome:
     """BRD 4B: Match / Mismatch / Unable to Read. Missing, unreadable, duplicate or mismatched identifiers are flagged."""
     po = insp.po
-    codes = list(dict.fromkeys(c.strip() for c in inp.codes + barcode.decode(frame) if c and c.strip()))
+    raw = [c.strip() for c in inp.codes + barcode.decode(frame) if c and c.strip()]
+    links = list(dict.fromkeys(c for c in raw if _is_web_link(c)))
+    codes = list(dict.fromkeys(c for c in raw if not _is_web_link(c)))
     expected = f"barcode {po.barcode_number}, taffeta {po.taffeta_number}, article {po.article_number}"
     observed = ", ".join(codes)
-    extracted = {"codes": codes, **q}
+    extracted = {"codes": codes, "ignored_links": links, **q}
     known = {_norm(po.barcode_number), _norm(po.taffeta_number)} - {""}
     norm_codes = {_norm(c) for c in codes}
     found_bar = bool(_norm(po.barcode_number)) and _norm(po.barcode_number) in norm_codes
