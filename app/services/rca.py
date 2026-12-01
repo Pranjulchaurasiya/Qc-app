@@ -11,6 +11,7 @@ the check's corrective action as "AI suggestion: ...". It is always a suggestion
 import logging
 import threading
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.checklist import BY_NO
@@ -42,6 +43,12 @@ def apply(chk: CheckResult, rca: dict) -> None:
     """Pre-fill the corrective action - only while QC has not reviewed or written one."""
     if rca.get("vendor_action") and chk.reviewer_id is None and not (chk.corrective_action or "").strip():
         chk.corrective_action = PREFIX + rca["vendor_action"]
+
+
+def clear_ai_suggestion(chk: CheckResult) -> None:
+    """A new capture replaces the AI's earlier suggestion (QC's own text is kept)."""
+    if (chk.corrective_action or "").startswith(PREFIX):
+        chk.corrective_action = ""
 
 
 def _context(chk: CheckResult, insp: Inspection, latest: Evidence) -> FailureContext:
@@ -82,7 +89,9 @@ def explain_now(session_factory, evidence_id: int) -> dict | None:
             return None
         rca = _to_dict(result)
         ev.extracted = {**(ev.extracted or {}), "rca": rca}   # new dict, so the JSON change is saved
-        apply(chk, rca)
+        newest = db.scalar(select(func.max(Evidence.id)).where(Evidence.check_result_id == chk.id))
+        if newest == ev.id:   # a newer capture (e.g. a pass) came in meanwhile: keep the cause as history only
+            apply(chk, rca)
         db.commit()
         log.info("RCA for inspection %s check %s: %s", insp.id, chk.check_no, rca["cause_category"])
         return rca

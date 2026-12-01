@@ -62,6 +62,7 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
     db.refresh(chk)
     previous_status = chk.status
     review = _take_review(chk)
+    rca.clear_ai_suggestion(chk)
     status = outcome.status
     reason = outcome.reason
     if _prior_qc_failed(chk, review) and status == CheckStatus.PASS:

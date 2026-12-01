@@ -115,6 +115,34 @@ def test_no_rca_when_passed_or_no_ai(db, monkeypatch):
     assert "rca" not in chk.evidence[-1].extracted and chk.corrective_action == ""
 
 
+def test_pass_after_fail_drops_the_ai_suggestion(db, monkeypatch):
+    """Seen on the real test (2026-12-01): chest failed, the next reading passed, and the RCA answer arrived after
+    the pass - the passed check still showed 'AI suggestion: ...'."""
+    _use(monkeypatch, FakeAI())
+    waiting = []
+    monkeypatch.setattr(rca.threading, "Thread", lambda target, daemon: SimpleNamespace(start=lambda: waiting.append(target)))
+    insp = _insp(db, 8)
+    record_evidence(db, insp, 8, textured_jpeg(), CheckInputs(measured={"weight_g": 300}))   # fail: RCA starts
+    chk = record_evidence(db, insp, 8, textured_jpeg(), CheckInputs(measured={"weight_g": 205}))  # pass
+    waiting[0]()                                                                               # late RCA answer
+    db.expire_all()
+    chk = db.get(CheckResult, chk.id)
+    assert chk.status == CheckStatus.PASS and chk.corrective_action == ""
+    assert "rca" in chk.evidence[0].extracted                       # the cause is kept on the failed capture
+
+
+def test_new_capture_clears_old_ai_suggestion_but_keeps_qc_text(db, monkeypatch):
+    _use(monkeypatch, FakeAI())
+    insp = _insp(db, 8)
+    record_evidence(db, insp, 8, textured_jpeg(), CheckInputs(measured={"weight_g": 300}))   # fail + suggestion
+    chk = record_evidence(db, insp, 8, textured_jpeg(), CheckInputs(measured={"weight_g": 205}))
+    assert chk.corrective_action == ""
+    chk.corrective_action = "QC: replace the fabric"
+    db.commit()
+    chk = record_evidence(db, insp, 8, textured_jpeg(), CheckInputs(measured={"weight_g": 205}))
+    assert chk.corrective_action == "QC: replace the fabric"
+
+
 def test_rca_can_be_switched_off(db, monkeypatch):
     fake = FakeAI()
     _use(monkeypatch, fake)
