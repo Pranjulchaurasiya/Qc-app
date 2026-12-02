@@ -24,6 +24,7 @@ os.environ["ANTHROPIC_API_KEY"] = ""
 os.environ["AUTH_ENABLED"] = "true"   # tests cover login + permissions; test_no_auth switches it off
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 os.environ["SEED_DEMO_DATA"] = "true"
+os.environ["AGENT_IDLE_AFTER_DONE_S"] = "0"   # agents in tests leave right after "done" (tests of #22 set it)
 
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402

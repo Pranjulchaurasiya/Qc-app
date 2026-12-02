@@ -8,6 +8,8 @@ For each pending checklist point:
   4. pick the sharpest, well-lit frame (and every barcode seen in the window)
   5. verify it with the same engine as the REST API and announce the result
   6. if the frame was unusable ("Reshow" / "Unable to read"), ask again (max N attempts)
+  7. after "done", keep listening: a tap on a check (goto) redoes it; leave when the inspection is
+     submitted / decided or after AGENT_IDLE_AFTER_DONE_S without a tap
 
 Messages exchanged over the LiveKit data channel (topic "qc"), JSON:
   agent -> room : agent_ready | instruction | waiting_for_input | waiting_for_capture | reshow | result | skipped
@@ -27,7 +29,7 @@ from app.agent.frames import FrameSampler
 from app.checklist import BY_NO, CHECKLIST, Method
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models import CheckStatus, Inspection
+from app.models import CheckStatus, Inspection, InspectionStatus
 from app.services import imaging
 from app.services.video import parse_identity
 from app.services.decision import summarize
@@ -72,6 +74,8 @@ class AgentTiming:
     remind_s: float = 30.0           # repeat the instruction this often while waiting for a reading / tap
     max_attempts: int = 3
     capture: str = field(default_factory=lambda: settings.agent_capture)   # "tap" | "auto"
+    idle_after_done_s: float = field(default_factory=lambda: settings.agent_idle_after_done_s)
+    status_check_s: float = 15.0     # after "done": how often to look whether the inspection was submitted
 
     @property
     def tap(self) -> bool:
@@ -144,6 +148,19 @@ class InspectionController:
                 return
             await self.resend_current()
 
+    async def _wait_after_done(self) -> bool:
+        """After "done": wait for a tap on a check. True = a goto arrived (redo that check), False = leave."""
+        deadline = time.monotonic() + self.t.idle_after_done_s
+        while not self._stop and (remaining := deadline - time.monotonic()) > 0:
+            self._skip = self._capture = False          # stray Skip / Capture taps after "done" mean nothing
+            await self._sleep(min(remaining, self.t.status_check_s), until=lambda: self._goto is not None)
+            if self._goto is not None:
+                return True
+            _, _, status = await asyncio.to_thread(self._load)
+            if status != InspectionStatus.IN_PROGRESS:   # submitted / decided: nothing left to redo
+                return False
+        return False
+
     @property
     def _interrupted(self) -> bool:
         return self._stop or self._skip or self._goto is not None
@@ -186,6 +203,7 @@ class InspectionController:
     async def run(self) -> None:
         await self.messenger.send({"type": "agent_ready", "inspection_id": self.inspection_id})
         attempted: set[int] = set()
+        done_sent = False
         try:
             while not self._stop:
                 pending, _, _ = await asyncio.to_thread(self._load)
@@ -197,6 +215,13 @@ class InspectionController:
                     order = [c.no for c in CHECKLIST if c.no in pending and c.no not in attempted
                              and (self.only is None or c.no in self.only)]
                     if not order:
+                        # Before: the agent left here, so a tap on a check after "done" did nothing (#22).
+                        pending, _, _ = await asyncio.to_thread(self._load)
+                        await self.messenger.send({"type": "done", "pending_checks": pending})
+                        done_sent = True
+                        if await self._wait_after_done():
+                            done_sent = False
+                            continue
                         break
                     no = order[0]
                 self._skip = False
@@ -207,8 +232,9 @@ class InspectionController:
         except EvidenceError as e:
             await self.messenger.send({"type": "error", "message": str(e)})
             return
-        pending, _, _ = await asyncio.to_thread(self._load)
-        await self.messenger.send({"type": "done", "pending_checks": pending})
+        if not done_sent:   # stopped before the end (call ended, stop): still report what is pending
+            pending, _, _ = await asyncio.to_thread(self._load)
+            await self.messenger.send({"type": "done", "pending_checks": pending})
 
     async def _do_check(self, no: int) -> bool:
         d = BY_NO[no]

@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     # no faces / rooms as evidence or sent to the AI); "auto" = it takes the sharpest frame a few seconds
     # after each instruction.
     agent_capture: str = "tap"
+    # After "done" the agent stays in the call so a tap on a check (goto) can redo it; it leaves when the
+    # inspection is submitted / decided or after this many seconds without a tap (frees the runner slot).
+    agent_idle_after_done_s: float = 600
     agent_max_concurrent: int = 4       # agents one runner runs at the same time
     agent_stale_seconds: float = 60     # a runner silent this long is considered gone; its agents restart
     agent_max_attempts: int = 3         # restarts per job before it is marked failed

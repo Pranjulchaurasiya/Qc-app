@@ -268,3 +268,63 @@ def test_tap_during_a_short_video_gap_waits_for_video(client):
 
     msgr = asyncio.run(scenario())
     assert not msgr.of("no_video", 16) and msgr.of("result", 16)
+
+
+def test_after_done_a_tap_on_a_check_redoes_it_and_submit_ends_the_agent(client):
+    """#22: the page says "tap a check to redo it" after "done", but the agent had already left the call."""
+    from app.core.database import SessionLocal
+    from app.models import Inspection, InspectionStatus
+    iid = _own_inspection(client)
+    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.5, input_timeout_s=0.5, capture="auto",
+                         idle_after_done_s=30, status_check_s=0.1)
+
+    async def scenario():
+        sampler, msgr = FrameSampler(), FakeMessenger()
+        ctl = InspectionController(iid, sampler, msgr, timing, only=[16])
+        stop = asyncio.Event()
+        feeder = asyncio.create_task(feed(sampler, fabric, stop))
+        task = asyncio.create_task(ctl.run())
+        while not msgr.of("done"):
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.3)
+        assert not task.done()                                   # still in the call after "done"
+        ctl.handle_message({"type": "goto", "check_no": 16})     # QC / vendor taps check 16
+        while len(msgr.of("done")) < 2:
+            await asyncio.sleep(0.01)
+        with SessionLocal() as db:                                # vendor submits the inspection
+            db.get(Inspection, iid).status = InspectionStatus.SUBMITTED
+            db.commit()
+        await asyncio.wait_for(task, timeout=5)                   # agent leaves by itself
+        stop.set()
+        await feeder
+        return msgr
+
+    msgr = asyncio.run(scenario())
+    assert len(msgr.of("result", 16)) == 2 and len(msgr.of("done")) == 2
+
+
+def test_after_done_the_agent_leaves_when_idle_and_ignores_stray_taps(client):
+    iid = _own_inspection(client)
+    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.5, input_timeout_s=0.5, capture="auto",
+                         idle_after_done_s=0.6, status_check_s=0.1)
+
+    async def scenario():
+        sampler, msgr = FrameSampler(), FakeMessenger()
+        ctl = InspectionController(iid, sampler, msgr, timing, only=[16])
+        stop = asyncio.Event()
+        feeder = asyncio.create_task(feed(sampler, fabric, stop))
+        task = asyncio.create_task(ctl.run())
+        while not msgr.of("done"):
+            await asyncio.sleep(0.01)
+        ctl.handle_message({"type": "capture"})                  # stray taps after "done"
+        ctl.handle_message({"type": "skip"})
+        started = asyncio.get_event_loop().time()
+        await asyncio.wait_for(task, timeout=5)
+        waited = asyncio.get_event_loop().time() - started
+        stop.set()
+        await feeder
+        return msgr, waited
+
+    msgr, waited = asyncio.run(scenario())
+    assert 0.4 < waited < 3                                       # stayed for the idle time, then left
+    assert len(msgr.of("result", 16)) == 1 and len(msgr.of("done")) == 1   # stray taps did nothing
