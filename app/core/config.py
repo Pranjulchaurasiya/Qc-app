@@ -6,11 +6,13 @@ class Settings(BaseSettings):
 
     app_name: str = "Garment QC Video Inspection"
     database_url: str = "sqlite:///./qc.db"
-    # Connection pool (not used for in-memory SQLite). A check holds a connection only for short reads/writes,
-    # never while the AI answers, so a small pool serves many vendors. Keep size + overflow under the
-    # database's connection limit (Supabase: use its pooler URL).
-    db_pool_size: int = 10
-    db_max_overflow: int = 20
+    # Connection pool per API / agent process (not used for in-memory SQLite). A check holds a connection only
+    # for short reads / writes, never while the AI answers, so a small pool serves many vendors: 4 processes x
+    # (5 + 10) handled 200 vendors at once and peaked at 21 PostgreSQL connections (load test 2026-12-02).
+    # Rule: processes x (size + overflow) must stay below the database's max_connections (PostgreSQL default
+    # 100, Supabase plans less - use its pooler URL); 4 x (10 + 20) = 120 failed with "too many clients".
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
     db_pool_timeout: float = 30
     # Worker threads for blocking requests (photo checks wait for the AI in one). More threads = more checks at
     # once per API process; each waiting check uses little CPU.

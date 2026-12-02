@@ -17,7 +17,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.health import readiness
 from app.core.logging_setup import request_id, setup_logging
-from app.core.migrate import upgrade_database
+from app.core.migrate import startup_lock, upgrade_database
 from app.seed import seed
 from app.agent.runner import AgentRunner
 from app.services import autopilot, video
@@ -45,11 +45,12 @@ async def _autopilot_loop() -> None:
 async def lifespan(_: FastAPI):
     # Photo checks are blocking (they wait for the AI) and run in this thread pool - default is only 40.
     anyio.to_thread.current_default_thread_limiter().total_tokens = settings.api_threads
-    if settings.db_auto_migrate:
-        upgrade_database()   # Alembic migrations (handles new and older local databases)
-    if settings.seed_demo_data:
-        with SessionLocal() as db:
-            seed(db)
+    with startup_lock():     # several API processes start together: one at a time (PostgreSQL)
+        if settings.db_auto_migrate:
+            upgrade_database()   # Alembic migrations (handles new and older local databases)
+        if settings.seed_demo_data:
+            with SessionLocal() as db:
+                seed(db)
     tasks = []
     if settings.autopilot_enabled:
         tasks.append(asyncio.create_task(_autopilot_loop()))

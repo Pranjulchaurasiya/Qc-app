@@ -4,6 +4,19 @@ import tempfile
 
 _tmp = tempfile.mkdtemp(prefix="qc-test-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+if os.environ.get("TEST_DATABASE_URL"):
+    # Run the whole suite on PostgreSQL / Supabase, e.g.
+    #   TEST_DATABASE_URL=postgresql+psycopg://user:pw@host:5432/qc_test pytest
+    # Tables go in their own schema (as in production), wiped at the start - never point this at real data.
+    from sqlalchemy import create_engine, text
+
+    os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
+    os.environ["DB_SCHEMA"] = _schema = os.environ.get("TEST_DB_SCHEMA", "qc_test")
+    _e = create_engine(os.environ["DATABASE_URL"])
+    with _e.begin() as _c:
+        _c.execute(text(f'DROP SCHEMA IF EXISTS "{_schema}" CASCADE'))
+        _c.execute(text(f'CREATE SCHEMA "{_schema}"'))
+    _e.dispose()
 os.environ["STORAGE_DIR"] = f"{_tmp}/storage"
 os.environ["AI_PROVIDER"] = "mock"
 os.environ["GEMINI_API_KEY"] = ""          # never call the real AI from tests, even with a key in .env

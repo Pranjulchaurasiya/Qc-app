@@ -7,11 +7,13 @@ Three cases:
 - already migrated database    -> run only the new migrations
 """
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, inspect
+from sqlalchemy import Engine, inspect, text
 
 from app.core.config import settings
 from app.core.database import Base, engine
@@ -22,6 +24,31 @@ BASELINE = "0001"
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 _ADDED_AFTER_BASELINE = {("check_results", "sample_no")}   # columns later migrations add; never pre-create them
 _TABLES_AFTER_BASELINE = {"check_documents", "agent_jobs"}             # tables later migrations create
+
+
+STARTUP_LOCK_KEY = 815_402_731   # any fixed number; the same in every API process
+
+
+@contextmanager
+def startup_lock(bind: Engine | None = None) -> Iterator[None]:
+    """One process at a time runs the migrations and the demo seed.
+
+    Several API processes starting together (uvicorn --workers, scaled containers) all ran them at once:
+    3 of 4 crashed on startup with "duplicate key ... alembic_version" (multi-process test, 2026-12-02).
+    PostgreSQL: a session advisory lock - the others wait, then find everything done. SQLite (single
+    server) has no such lock; start API processes one by one there."""
+    bind = bind or engine
+    if bind.dialect.name != "postgresql":
+        yield
+        return
+    with bind.connect() as conn:
+        conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": STARTUP_LOCK_KEY})
+        conn.commit()
+        try:
+            yield
+        finally:
+            conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": STARTUP_LOCK_KEY})
+            conn.commit()
 
 
 def _config() -> Config:

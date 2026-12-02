@@ -11,6 +11,13 @@ from app.core.migrate import BASELINE, _config, upgrade_database
 HEAD = ScriptDirectory.from_config(_config()).get_current_head()
 
 
+@pytest.fixture(autouse=True)
+def _sqlite_only(monkeypatch):
+    """These tests build their own SQLite files; a PostgreSQL schema from TEST_DATABASE_URL must not apply."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "db_schema", "")
+
+
 @pytest.fixture
 def engine(tmp_path):
     eng = create_engine(f"sqlite:///{(tmp_path / 'm.db').as_posix()}")

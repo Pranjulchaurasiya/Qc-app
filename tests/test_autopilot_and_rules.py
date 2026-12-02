@@ -234,3 +234,44 @@ def test_reading_tasks_tell_the_ai_not_to_compare(monkeypatch, auto):
     _run(14, _insp())
     _run(8, _insp(), measured={"weight_g": 205})
     assert len(asked) == 3 and all(verification.READ_ONLY in a for a in asked)
+
+
+def _file_db(tmp_path):
+    engine = create_engine(f"sqlite:///{(tmp_path / 'auto.db').as_posix()}")
+    Base.metadata.create_all(engine)
+    return engine
+
+
+def test_autopilot_never_overwrites_a_qc_decision_made_meanwhile(tmp_path, on, monkeypatch):
+    """Autopilot read 'submitted', QC failed it a moment later: the approval must not win."""
+    engine = _file_db(tmp_path)
+    with Session(engine) as db:
+        insp = _submitted(db)
+        iid = insp.id
+
+        def qc_decides_first(i, now):
+            with Session(engine) as qc:
+                qc.get(Inspection, iid).status = InspectionStatus.FAILED
+                qc.commit()
+            return None
+        monkeypatch.setattr(autopilot, "why_not", qc_decides_first)
+        assert autopilot.run_once(db, NOW) == []
+        assert db.get(Inspection, iid).status == InspectionStatus.FAILED
+
+
+def test_two_processes_approve_an_inspection_only_once(tmp_path, on, monkeypatch):
+    import threading
+    engine = _file_db(tmp_path)
+    with Session(engine) as db:
+        iid = _submitted(db).id
+    both_read = threading.Barrier(2)
+    monkeypatch.setattr(autopilot, "why_not", lambda i, now: (both_read.wait(timeout=5), None)[1])   # both read first
+    results = []
+
+    def api_process():
+        with Session(engine) as db:
+            results.append(autopilot.run_once(db, NOW))
+    threads = [threading.Thread(target=api_process) for _ in range(2)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    assert sorted(results) == [[], [iid]]                       # exactly one process approved it

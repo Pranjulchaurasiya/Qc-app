@@ -12,7 +12,7 @@ AI-judged checks only reach Pass on their own when AI_AUTO_DECIDE=true, so with 
 import logging
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -50,20 +50,30 @@ def why_not(insp: Inspection, now: datetime) -> str | None:
 
 
 def run_once(db: Session, now: datetime | None = None) -> list[int]:
-    """Approve every eligible inspection; returns their ids. Safe to run repeatedly."""
+    """Approve every eligible inspection; returns their ids. Safe to run repeatedly and from several API
+    processes at once: each approval is one conditional UPDATE that only succeeds while the inspection is
+    still "submitted", so a QC decision made in the meantime is never overwritten and no inspection is
+    approved twice."""
     if not settings.autopilot_enabled:
         return []
     now = now or datetime.now(timezone.utc)
     approved = []
     for insp in db.scalars(select(Inspection).where(Inspection.status == InspectionStatus.SUBMITTED)).all():
-        if why_not(insp, now) is None:
-            insp.status = InspectionStatus.PASSED
-            insp.decided_by_id = None
-            insp.decided_at = now
-            insp.decision_note = (f"{AUTO_NOTE}: all {len(insp.checks)} checks passed, no QC action within "
-                                  f"{settings.autopilot_wait_hours:g} h of submission.")
-            approved.append(insp.id)
-    if approved:
+        if why_not(insp, now) is not None:
+            continue
+        note = (f"{AUTO_NOTE}: all {len(insp.checks)} checks passed, no QC action within "
+                f"{settings.autopilot_wait_hours:g} h of submission.")
+        done = db.execute(update(Inspection)
+                          .where(Inspection.id == insp.id, Inspection.status == InspectionStatus.SUBMITTED)
+                          .values(status=InspectionStatus.PASSED, decided_by_id=None, decided_at=now,
+                                  decision_note=note)
+                          .execution_options(synchronize_session=False))
         db.commit()
+        if done.rowcount == 1:
+            approved.append(insp.id)
+        else:
+            log.info("autopilot skipped inspection %s: decided by someone else meanwhile", insp.id)
+    if approved:
         log.info("autopilot approved inspections %s", approved)
+    db.expire_all()   # in-memory objects must show what the database now says
     return approved
