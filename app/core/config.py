@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     # Live agents: "embedded" = the API process runs them (dev / one server), "service" = run
     # `python -m app.agent.service` separately (production), "off" = only queue jobs.
     agent_runner: str = "embedded"
+    # "tap" = the agent waits until the vendor taps Capture now (nothing is captured while they get ready -
+    # no faces / rooms as evidence or sent to the AI); "auto" = it takes the sharpest frame a few seconds
+    # after each instruction.
+    agent_capture: str = "tap"
     agent_max_concurrent: int = 4       # agents one runner runs at the same time
     agent_stale_seconds: float = 60     # a runner silent this long is considered gone; its agents restart
     agent_max_attempts: int = 3         # restarts per job before it is marked failed

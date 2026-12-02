@@ -3,26 +3,29 @@
 For each pending checklist point:
   1. send the instruction to the call ("Show the barcode sticker close up...")
   2. for scale / tape / GSM / supplier checks, wait for the vendor to type the reading
-  3. give the vendor a few seconds to position the item, then watch a short window
+  3. AGENT_CAPTURE=tap (default): wait until the vendor taps "Capture now", then use the frames around the tap;
+     AGENT_CAPTURE=auto: give the vendor a few seconds to position the item, then watch a short window
   4. pick the sharpest, well-lit frame (and every barcode seen in the window)
   5. verify it with the same engine as the REST API and announce the result
   6. if the frame was unusable ("Reshow" / "Unable to read"), ask again (max N attempts)
 
 Messages exchanged over the LiveKit data channel (topic "qc"), JSON:
-  agent -> room : agent_ready | instruction | waiting_for_input | reshow | result | skipped | no_video | done | error
+  agent -> room : agent_ready | instruction | waiting_for_input | waiting_for_capture | reshow | result | skipped
+                  | no_video | done | error
   room  -> agent: readings {check_no, measured?, supplier_code?, batch_no?} | codes {check_no, codes[]}
                   goto {check_no} | skip | capture | stop
 """
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
 from sqlalchemy.orm import Session
 
 from app.agent.frames import FrameSampler
 from app.checklist import BY_NO, CHECKLIST, Method
+from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models import CheckStatus, Inspection
 from app.services import imaging
@@ -66,8 +69,13 @@ class AgentTiming:
     window_s: float = 4.0            # frames watched to choose the best one
     no_video_timeout_s: float = 20.0
     input_timeout_s: float = 300.0   # waiting for scale / tape / supplier entry
-    remind_s: float = 30.0           # repeat the instruction this often while waiting for a reading
+    remind_s: float = 30.0           # repeat the instruction this often while waiting for a reading / tap
     max_attempts: int = 3
+    capture: str = field(default_factory=lambda: settings.agent_capture)   # "tap" | "auto"
+
+    @property
+    def tap(self) -> bool:
+        return self.capture != "auto"   # anything but "auto" waits for the vendor - never capture unasked
 
 
 class InspectionController:
@@ -124,6 +132,15 @@ class InspectionController:
         while (remaining := deadline - time.monotonic()) > 0:
             await self._sleep(min(self.t.remind_s, remaining), until=lambda: no in self.readings)
             if self._interrupted or self._capture or no in self.readings or time.monotonic() >= deadline:
+                return
+            await self.resend_current()
+
+    async def _wait_for_capture(self) -> None:
+        """Tap mode: wait for "Capture now", repeating the instruction so it is never missed."""
+        deadline = time.monotonic() + self.t.input_timeout_s
+        while (remaining := deadline - time.monotonic()) > 0:
+            await self._sleep(min(self.t.remind_s, remaining))
+            if self._interrupted or self._capture or time.monotonic() >= deadline:
                 return
             await self.resend_current()
 
@@ -199,8 +216,9 @@ class InspectionController:
 
         for attempt in range(1, self.t.max_attempts + 1):
             self._capture = False
-            self._current = [{"type": "instruction", "check_no": no, "title": d.title,
-                              "instruction": d.instruction, "attempt": attempt, "input_fields": fields}]
+            text = d.instruction + (" Tap Capture now when it is in view." if self.t.tap else "")
+            self._current = [{"type": "instruction", "check_no": no, "title": d.title, "instruction": text,
+                              "attempt": attempt, "input_fields": fields, "capture": "tap" if self.t.tap else "auto"}]
             await self.messenger.send(self._current[0])
             if fields and no not in self.readings:
                 self._current.append({"type": "waiting_for_input", "check_no": no, "fields": fields})
@@ -214,6 +232,15 @@ class InspectionController:
 
             self.sampler.decode_barcodes = d.method == Method.BARCODE_MATCH
             started = time.monotonic()
+            if self.t.tap and not self._capture:
+                self._current.append({"type": "waiting_for_capture", "check_no": no})
+                await self.messenger.send(self._current[-1])
+                await self._wait_for_capture()
+                self._current = self._current[:1]
+                if not self._interrupted and not self._capture:
+                    self.sampler.decode_barcodes = False
+                    await self.messenger.send({"type": "skipped", "check_no": no, "reason": "Capture now not tapped"})
+                    return True
             await self._sleep(self.t.settle_s)
             window_start = time.monotonic() if not self._capture else time.monotonic() - 1.0
             if not self._capture:

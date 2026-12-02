@@ -244,7 +244,8 @@ def test_controller_revisits_goto_interrupted_check_and_clears_client_codes(tmp_
         async def scenario():
             sampler, msgr = FrameSampler(), _Messenger()
             ctl = InspectionController(insp_id, sampler, msgr,
-                                       AgentTiming(settle_s=0.02, window_s=0.05, no_video_timeout_s=0.2, input_timeout_s=0.5),
+                                       AgentTiming(settle_s=0.02, window_s=0.05, no_video_timeout_s=0.2, input_timeout_s=0.5,
+                                                   capture="auto"),
                                        only=[6, 8], session_factory=SessionLocal)
             # Push sharp frames continuously in the background
             stop = asyncio.Event()

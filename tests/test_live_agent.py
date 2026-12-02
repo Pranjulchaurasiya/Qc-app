@@ -9,7 +9,8 @@ from PIL import Image
 from app.agent.controller import AgentTiming, InspectionController
 from app.agent.frames import FrameSampler
 
-FAST = AgentTiming(settle_s=0.05, window_s=0.15, no_video_timeout_s=0.3, input_timeout_s=0.5, max_attempts=3)
+FAST = AgentTiming(settle_s=0.05, window_s=0.15, no_video_timeout_s=0.3, input_timeout_s=0.5, max_attempts=3,
+                   capture="auto")
 
 
 class FakeMessenger:
@@ -153,7 +154,8 @@ def test_vendor_who_joins_late_still_gets_the_instruction(client):
                                                    "vendor_code": code})
     iid = client.post("/api/inspections", headers=login(client, name, "secret-pass-1"),
                       json={"po_id": po["id"], "color_name": "NAVY", "size": "M"}).json()["id"]
-    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.1, input_timeout_s=0.5, remind_s=0.1)
+    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.1, input_timeout_s=0.5, remind_s=0.1,
+                         capture="auto")
 
     async def scenario():
         msgr = FakeMessenger()
@@ -172,3 +174,72 @@ def test_vendor_who_joins_late_still_gets_the_instruction(client):
     assert len(msgr.of("waiting_for_input", 8)) == len(msgr.of("instruction", 8))
     assert msgr.of("skipped", 8)[0]["reason"] == "No reading entered"
     assert ctl._current == []                          # nothing stale is re-sent after the check ended
+
+
+def _own_inspection(client):
+    """Fresh PO + vendor, so no other test's open inspection gets in the way."""
+    import uuid
+    admin = login(client, "admin", "admin123")
+    code = f"V-{uuid.uuid4().hex[:6]}"
+    po = client.post("/api/pos", headers=admin, json={
+        "po_number": f"PO-{uuid.uuid4().hex[:6]}", "vendor_code": code, "article_number": "A", "style_number": "S",
+        "color_name": "NAVY", "mc": "M", "barcode_number": "1", "taffeta_number": "2", "sizes": ["M"]}).json()
+    name = f"vendor-{uuid.uuid4().hex[:6]}"
+    client.post("/api/users", headers=admin, json={"username": name, "password": "secret-pass-1", "role": "vendor",
+                                                   "vendor_code": code})
+    return client.post("/api/inspections", headers=login(client, name, "secret-pass-1"),
+                       json={"po_id": po["id"], "color_name": "NAVY", "size": "M"}).json()["id"]
+
+
+TAP = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.3, input_timeout_s=0.6, remind_s=0.1, capture="tap")
+
+
+def test_tap_mode_captures_only_after_capture_now(client):
+    """Seen on 2026-12-01: auto mode captured the vendor's face while they were getting the item ready.
+    In tap mode nothing is captured until the vendor taps Capture now."""
+    iid = _own_inspection(client)
+
+    async def scenario():
+        sampler, msgr = FrameSampler(), FakeMessenger()
+        ctl = InspectionController(iid, sampler, msgr, TAP, only=[16])
+        stop = asyncio.Event()
+        feeder = asyncio.create_task(feed(sampler, fabric, stop))
+        task = asyncio.create_task(ctl.run())
+        await asyncio.sleep(0.3)                       # longer than settle + window: auto mode would have captured
+        waited = (list(msgr.of("result", 16)), list(msgr.of("waiting_for_capture", 16)))
+        ctl.handle_message({"type": "capture"})        # vendor taps Capture now
+        await task
+        stop.set()
+        await feeder
+        return msgr, waited
+
+    msgr, (early_results, waiting) = asyncio.run(scenario())
+    assert early_results == [] and waiting                  # nothing captured before the tap
+    assert "Tap Capture now" in msgr.of("instruction", 16)[0]["instruction"]
+    assert msgr.of("instruction", 16)[0]["capture"] == "tap"
+    assert len(msgr.of("instruction", 16)) >= 2             # repeated while waiting for the tap
+    assert msgr.of("result", 16)                            # captured after the tap
+
+
+def test_tap_mode_never_tapped_leaves_check_pending(client):
+    iid = _own_inspection(client)
+
+    async def scenario():
+        sampler, msgr = FrameSampler(), FakeMessenger()
+        stop = asyncio.Event()
+        feeder = asyncio.create_task(feed(sampler, fabric, stop))
+        await InspectionController(iid, sampler, msgr, TAP, only=[16]).run()
+        stop.set()
+        await feeder
+        return msgr
+
+    msgr = asyncio.run(scenario())
+    assert msgr.of("skipped", 16)[0]["reason"] == "Capture now not tapped" and not msgr.of("result", 16)
+    assert 16 in msgr.sent[-1]["pending_checks"]            # no evidence saved, QC sees it still pending
+
+
+def test_tap_is_the_default_and_unknown_values_wait_for_the_vendor(monkeypatch):
+    from app.core.config import Settings, settings
+    assert Settings.model_fields["agent_capture"].default == "tap"
+    monkeypatch.setattr(settings, "agent_capture", "something-else")
+    assert AgentTiming().tap is True and AgentTiming(capture="auto").tap is False
