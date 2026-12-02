@@ -75,9 +75,28 @@ Create a LiveKit project (cloud.livekit.io) and set `LIVEKIT_URL`, `LIVEKIT_API_
 
 Message format: see BLUEPRINT.md section 1a.
 
+## Production: first admin
+
+Production runs with `SEED_DEMO_DATA=false` and `AUTH_ENABLED=true`, so there are no users at first. Create the
+first admin (it asks for the password twice, at least 12 characters; it also creates the tables on a new database):
+
+```powershell
+.\.venv\Scripts\python.exe -m app.create_admin --username admin --full-name "QC Admin"
+```
+
+Docker: `docker compose exec api python -m app.create_admin`. For scripts, set `QC_ADMIN_PASSWORD` instead of
+typing it (never pass the password as an argument). Forgot it: add `--reset-password`. The admin then adds QC,
+approver and vendor users in the app (`POST /api/users`).
+
 ## Tests
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
+```
+
+On PostgreSQL / Supabase (tables go in a schema `qc_test` that is wiped first - never a real database):
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://user:password@host:5432/qc_test"; .\.venv\Scripts\python.exe -m pytest -q
 ```
 "# Qc-app" 
