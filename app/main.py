@@ -5,6 +5,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import anyio
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -42,6 +43,8 @@ async def _autopilot_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # Photo checks are blocking (they wait for the AI) and run in this thread pool - default is only 40.
+    anyio.to_thread.current_default_thread_limiter().total_tokens = settings.api_threads
     if settings.db_auto_migrate:
         upgrade_database()   # Alembic migrations (handles new and older local databases)
     if settings.seed_demo_data:

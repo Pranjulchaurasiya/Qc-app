@@ -14,7 +14,10 @@ elif settings.db_schema:
     _connect_args = {"options": f"-csearch_path={settings.db_schema}"}
 else:
     _connect_args = {}
-engine = create_engine(settings.database_url, connect_args=_connect_args, pool_pre_ping=not IS_SQLITE)
+IN_MEMORY = settings.database_url in ("sqlite://", "sqlite:///:memory:")
+_pool_args = {} if IN_MEMORY else {"pool_size": settings.db_pool_size, "max_overflow": settings.db_max_overflow,
+                                   "pool_timeout": settings.db_pool_timeout}
+engine = create_engine(settings.database_url, connect_args=_connect_args, pool_pre_ping=not IS_SQLITE, **_pool_args)
 
 
 if IS_SQLITE:

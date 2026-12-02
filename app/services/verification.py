@@ -91,6 +91,17 @@ def applicable_references(db: Session, insp: Inspection, kind: str | None = None
     return [r for r in rows if _applies(r, insp)]
 
 
+def release_connection(db) -> None:
+    """Give the database connection back to the pool before a slow AI call.
+
+    A check only reads; its result is written afterwards. Holding the connection while Gemini answers
+    (5-40 s) capped the server at ~15 checks at once and made the 50-vendor load test fail with pool
+    timeouts (2026-12-02). Loaded objects stay usable (expire_on_commit=False); nothing pending is ever
+    committed here - with pending changes the connection is simply kept, as before."""
+    if isinstance(db, Session) and db.in_transaction() and not (db.new or db.dirty or db.deleted):
+        db.commit()
+
+
 def _reference(db: Session, insp: Inspection, kind: str) -> bytes | None:
     """The approved reference for this PO, color and size (BRD 4C).
 
@@ -98,6 +109,7 @@ def _reference(db: Session, insp: Inspection, kind: str) -> bytes | None:
     against the red PPS. One that names this inspection's color and size is preferred, then the newest.
     """
     rows = applicable_references(db, insp, kind)
+    release_connection(db)
     best = max(rows, key=lambda r: 2 * bool(_norm(r.color_name)) + bool(_norm(r.size)), default=None)
     return storage.read_file(best.file_path) if best else None
 
@@ -395,6 +407,7 @@ _VENDOR_TASKS = {
 def _nominated_vendor(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp: CheckInputs, q: dict) -> Outcome:
     po = insp.po
     nominated = db.scalars(select(NominatedVendor).where(NominatedVendor.category == check.vendor_category)).all()
+    release_connection(db)
     allowed = {_norm(v.supplier_code): v.supplier_name for v in nominated}
     expected = ", ".join(f"{v.supplier_name} ({v.supplier_code})" for v in nominated) or "no nominated vendor configured"
     task = _VENDOR_TASKS.get(check.vendor_category or "", "Read the supplier name / code / batch printed on the item "

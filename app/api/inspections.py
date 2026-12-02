@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -74,12 +74,17 @@ def start_inspection(body: InspectionCreate, db: Session = Depends(get_db), user
 
 
 @router.get("", response_model=list[InspectionOut])
-def list_inspections(status: str | None = None, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def list_inspections(status: str | None = None,
+                     limit: int | None = Query(None, ge=1, le=1000, description="Page size (newest first); all if empty"),
+                     offset: int = Query(0, ge=0),
+                     db: Session = Depends(get_db), user: User = Depends(current_user)):
     q = select(Inspection).options(*inspection_load(light_evidence=True)).order_by(Inspection.id.desc())
     if user.role == Role.VENDOR:  # same rule as opening one (get_inspection_for): all inspections of the vendor's POs
         q = q.join(PurchaseOrder).where(PurchaseOrder.vendor_code == user.vendor_code)
     if status:
         q = q.where(Inspection.status == status)
+    if limit is not None:
+        q = q.limit(limit).offset(offset)
     return [_out(i, with_rca=False) for i in db.scalars(q).all()]   # RCA on the detail view only
 
 

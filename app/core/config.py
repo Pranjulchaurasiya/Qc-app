@@ -6,6 +6,15 @@ class Settings(BaseSettings):
 
     app_name: str = "Garment QC Video Inspection"
     database_url: str = "sqlite:///./qc.db"
+    # Connection pool (not used for in-memory SQLite). A check holds a connection only for short reads/writes,
+    # never while the AI answers, so a small pool serves many vendors. Keep size + overflow under the
+    # database's connection limit (Supabase: use its pooler URL).
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout: float = 30
+    # Worker threads for blocking requests (photo checks wait for the AI in one). More threads = more checks at
+    # once per API process; each waiting check uses little CPU.
+    api_threads: int = 80
     db_schema: str = ""                 # PostgreSQL / Supabase only: schema for the QC tables, e.g. "qc"
     db_auto_migrate: bool = True        # apply database migrations at start-up (set false to run them by hand)
     # False = no login: the page picks a role (X-Role header) and acts as that demo user. Testing only!

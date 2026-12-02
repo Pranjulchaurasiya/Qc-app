@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.checklist import BY_NO
 from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus
 from app.services import alerts, rca, storage
-from app.services.verification import CheckInputs, Outcome, run_check
+from app.services.verification import CheckInputs, Outcome, release_connection, run_check
 
 
 class EvidenceError(ValueError):
@@ -51,6 +51,10 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
         raise EvidenceError("Empty frame")
 
     path = storage.save_file(frame, f"evidence/{insp.id}/{check_no}")
+    # Load what the checks read from the PO, then hand the connection back: the AI call can take 5-40 s.
+    po = insp.po
+    _ = (po.suppliers, po.shipments)
+    release_connection(db)
     try:
         outcome = run_check(db, insp, BY_NO[check_no], frame, inputs)
         extracted = dict(outcome.extracted)
