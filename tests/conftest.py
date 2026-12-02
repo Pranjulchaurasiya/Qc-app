@@ -30,6 +30,7 @@ os.environ["LIVEKIT_URL"] = ""
 os.environ["LIVEKIT_API_KEY"] = ""
 os.environ["LIVEKIT_API_SECRET"] = ""
 os.environ["ALERT_WEBHOOK_URL"] = ""
+os.environ["JOB_RUNNER"] = "off"   # no job polling during tests (tests call run_due)
 os.environ["AUTH_ENABLED"] = "true"   # tests cover login + permissions; test_no_auth switches it off
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 os.environ["SEED_DEMO_DATA"] = "true"

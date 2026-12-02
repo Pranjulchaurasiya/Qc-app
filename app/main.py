@@ -20,7 +20,7 @@ from app.core.logging_setup import request_id, setup_logging
 from app.core.migrate import startup_lock, upgrade_database
 from app.seed import seed
 from app.agent.runner import AgentRunner
-from app.services import autopilot, video
+from app.services import autopilot, jobs, video
 
 setup_logging()
 log = logging.getLogger("qc.http")
@@ -41,6 +41,16 @@ async def _autopilot_loop() -> None:
             logging.getLogger("qc.autopilot").exception("autopilot pass failed")
 
 
+async def _jobs_loop() -> None:
+    """Runs background jobs left over by a restart / crash and retries failed ones (services/jobs.py)."""
+    while True:
+        try:
+            await asyncio.to_thread(jobs.run_due, SessionLocal)
+        except Exception:  # never let a bad pass stop the loop
+            logging.getLogger("qc.jobs").exception("job pass failed")
+        await asyncio.sleep(settings.job_poll_seconds)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Photo checks are blocking (they wait for the AI) and run in this thread pool - default is only 40.
@@ -54,6 +64,8 @@ async def lifespan(_: FastAPI):
     tasks = []
     if settings.autopilot_enabled:
         tasks.append(asyncio.create_task(_autopilot_loop()))
+    if settings.job_runner == "embedded":
+        tasks.append(asyncio.create_task(_jobs_loop()))
     if settings.agent_runner == "embedded" and video.livekit_enabled():
         tasks.append(asyncio.create_task(AgentRunner().run_forever()))   # live agents for this server
     yield

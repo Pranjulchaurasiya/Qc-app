@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from app.core.config import settings
 from app.core.database import Base
 from app.models import CheckResult, CheckStatus, Evidence, Inspection, PurchaseOrder, User
-from app.services import ai_vision, rca, verification
+from app.services import ai_vision, jobs, rca, verification
 from app.services.ai_vision import AIResult, RCAResult
 from app.services.evidence import record_evidence
 from app.services.verification import CheckInputs
@@ -37,7 +37,7 @@ class FakeAI:
 def db(tmp_path, monkeypatch):
     engine = create_engine(f"sqlite:///{(tmp_path / 'rca.db').as_posix()}")
     Base.metadata.create_all(engine)
-    monkeypatch.setattr(rca.threading, "Thread", lambda target, daemon: SimpleNamespace(start=target))  # run now
+    monkeypatch.setattr(jobs.threading, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))  # run now
     with sessionmaker(bind=engine, expire_on_commit=False)() as s:
         yield s
     engine.dispose()
@@ -120,7 +120,7 @@ def test_pass_after_fail_drops_the_ai_suggestion(db, monkeypatch):
     the pass - the passed check still showed 'AI suggestion: ...'."""
     _use(monkeypatch, FakeAI())
     waiting = []
-    monkeypatch.setattr(rca.threading, "Thread", lambda target, daemon: SimpleNamespace(start=lambda: waiting.append(target)))
+    monkeypatch.setattr(jobs.threading, "Thread", lambda target, args, daemon: SimpleNamespace(start=lambda: waiting.append(lambda: target(*args))))
     insp = _insp(db, 8)
     record_evidence(db, insp, 8, textured_jpeg(), CheckInputs(measured={"weight_g": 300}))   # fail: RCA starts
     chk = record_evidence(db, insp, 8, textured_jpeg(), CheckInputs(measured={"weight_g": 205}))  # pass

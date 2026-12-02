@@ -3,12 +3,12 @@
 - `open_alerts()`: what QC / approvers must act on now - open inspections with a failed critical check, and
   submitted inspections waiting for a decision. Served by GET /api/dashboard/alerts.
 - `notify_critical()`: when a critical check becomes Fail, POST a short message to ALERT_WEBHOOK_URL
-  (a Teams / Slack incoming webhook or an email gateway). Off when the URL is empty. Sent in the background
-  with a short timeout, so a slow or broken webhook never delays or breaks the inspection.
+  (a Teams / Slack incoming webhook or an email gateway). Off when the URL is empty. Queued in the database with
+  the change that caused it and sent in the background (services/jobs.py): a slow or broken webhook never delays
+  the inspection, and a restart or a webhook outage does not lose the message (it is retried).
 """
 import json
 import logging
-import threading
 import urllib.request
 from datetime import datetime, timezone
 
@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.checklist import BY_NO
 from app.core.config import settings
-from app.models import CheckStatus, Inspection, InspectionStatus
+from app.models import BackgroundJob, CheckStatus, Inspection, InspectionStatus
+from app.services import jobs
 
 log = logging.getLogger("qc.alerts")
 OPEN = (InspectionStatus.IN_PROGRESS, InspectionStatus.SUBMITTED)
@@ -49,20 +50,28 @@ def open_alerts(db: Session) -> dict:
 
 
 def _post(url: str, payload: dict) -> None:
-    try:
-        req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=5):
-            pass
-    except Exception as e:   # never let an alert problem affect the inspection
-        log.warning("alert webhook failed: %s", e)
+    """POST the message; raises on any error so the job is retried."""
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=5):
+        pass
 
 
-def notify_critical(insp: Inspection, check_no: int, reason: str, by: str = "system") -> bool:
-    """Send the critical-failure alert. Returns True if a message was sent (queued)."""
-    url = settings.alert_webhook_url.strip()
+@jobs.handler("alert")
+def _run_job(_factory, payload: dict) -> None:
+    url = settings.alert_webhook_url.strip()   # read now, never stored in the database
     if not url:
-        return False
+        log.warning("alert for inspection %s not sent: ALERT_WEBHOOK_URL is empty", payload.get("inspection_id"))
+        return
+    _post(url, payload)
+
+
+def notify_critical(db: Session, insp: Inspection, check_no: int, reason: str,
+                    by: str = "system") -> BackgroundJob | None:
+    """Queue the critical-failure alert in the caller's transaction (commit, then jobs.kick). None when alerts
+    are off (no ALERT_WEBHOOK_URL)."""
+    if not settings.alert_webhook_url.strip():
+        return None
     title = BY_NO[check_no].title
     payload = {
         "text": (f"QC ALERT - critical check failed: inspection {insp.id}, PO {insp.po.po_number}, vendor "
@@ -71,5 +80,4 @@ def notify_critical(insp: Inspection, check_no: int, reason: str, by: str = "sys
         "inspection_id": insp.id, "po_number": insp.po.po_number, "vendor_code": insp.po.vendor_code,
         "check_no": check_no, "check": title, "reason": reason, "by": by,
     }
-    threading.Thread(target=_post, args=(url, payload), daemon=True).start()
-    return True
+    return jobs.enqueue(db, "alert", payload)

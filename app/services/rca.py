@@ -9,15 +9,14 @@ The result is stored on the capture (`evidence.extracted["rca"]`) and, while QC 
 the check's corrective action as "AI suggestion: ...". It is always a suggestion: QC confirms or edits it.
 """
 import logging
-import threading
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.checklist import BY_NO
 from app.core.config import settings
-from app.models import CheckResult, CheckStatus, Evidence, Inspection
-from app.services import po_data, storage
+from app.models import BackgroundJob, CheckResult, CheckStatus, Evidence, Inspection
+from app.services import jobs, po_data, storage
 from app.services.ai_vision import FailureContext, MockProvider, NotConfiguredProvider, RCAResult, get_provider
 
 log = logging.getLogger("qc.rca")
@@ -97,20 +96,17 @@ def explain_now(session_factory, evidence_id: int) -> dict | None:
         return rca
 
 
-def explain_in_background(db: Session, evidence_id: int) -> bool:
-    """Start the RCA call for a rule-based failure. Returns False when no AI is configured (nothing to do)."""
+def queue(db: Session, evidence_id: int) -> BackgroundJob | None:
+    """Queue the RCA call for a rule-based failure in the caller's transaction, so it survives a restart
+    (services/jobs.py). None when no AI is configured (nothing to do)."""
     if not settings.ai_rca_enabled or isinstance(get_provider(), (MockProvider, NotConfiguredProvider)):
-        return False
-    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)   # same database as the caller
+        return None
+    return jobs.enqueue(db, "rca", {"evidence_id": evidence_id})
 
-    def run() -> None:
-        try:
-            explain_now(factory, evidence_id)
-        except Exception:   # an RCA problem must never affect the inspection
-            log.exception("RCA failed for evidence %s", evidence_id)
 
-    threading.Thread(target=run, daemon=True).start()
-    return True
+@jobs.handler("rca")
+def _run_job(factory: sessionmaker, payload: dict) -> None:
+    explain_now(factory, payload["evidence_id"])   # an error (AI down, timeout) raises: the job is retried
 
 
 def latest(chk: CheckResult) -> dict | None:

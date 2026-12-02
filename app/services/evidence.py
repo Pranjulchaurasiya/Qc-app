@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.checklist import BY_NO
 from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus
-from app.services import alerts, rca, storage
+from app.services import alerts, jobs, rca, storage
 from app.services.verification import CheckInputs, Outcome, release_connection, run_check
 
 
@@ -92,9 +92,12 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
         rca.apply(chk, same_call)
     ev = Evidence(file_path=path, extracted=extracted)
     chk.evidence.append(ev)
-    db.commit()
-    if failed and not same_call:         # rule-based failure: one background AI call explains it
-        rca.explain_in_background(db, ev.id)
+    db.flush()                           # ev.id for the job
+    # Jobs are saved with the capture (one commit), so a restart cannot lose them - services/jobs.py
+    rca_job = rca.queue(db, ev.id) if failed and not same_call else None   # rule-based failure: AI explains it
+    alert_job = None
     if BY_NO[check_no].critical and status == CheckStatus.FAIL and previous_status != CheckStatus.FAIL:
-        alerts.notify_critical(insp, check_no, reason)   # BRD 4C: escalate critical mismatches to the QC authority
+        alert_job = alerts.notify_critical(db, insp, check_no, reason)   # BRD 4C: escalate to the QC authority
+    db.commit()
+    jobs.kick(db, rca_job, alert_job)
     return chk

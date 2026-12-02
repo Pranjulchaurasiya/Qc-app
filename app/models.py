@@ -221,3 +221,28 @@ class AgentJob(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str] = mapped_column(Text, default="")
+
+
+class JobStatus(StrEnum):
+    PENDING = "pending"     # waiting to run (new, or retry after an error)
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"       # gave up after JOB_MAX_ATTEMPTS
+
+
+class BackgroundJob(Base):
+    """Short background work after a capture or review: the AI root-cause call (kind "rca") and the Teams / Slack
+    critical alert (kind "alert"). Saved in the same transaction as the capture / review, so a restart or crash
+    never loses it: any API process picks up jobs that are due or whose runner went silent."""
+    __tablename__ = "background_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default=JobStatus.PENDING, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    worker: Mapped[str] = mapped_column(String(128), default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    error: Mapped[str] = mapped_column(Text, default="")

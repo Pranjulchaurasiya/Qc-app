@@ -16,7 +16,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
 from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ReviewIn, VideoTokenOut
-from app.services import alerts, autopilot, po_data, rca, report, storage, uploads, video
+from app.services import alerts, autopilot, jobs, po_data, rca, report, storage, uploads, video
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence
 from app.services.verification import CheckInputs, applicable_references, required_inputs
@@ -202,9 +202,12 @@ def review_check(insp_id: int, check_no: int, body: ReviewIn, db: Session = Depe
     chk.reviewer_id = user.id
     chk.reviewer_comment = body.comment
     chk.corrective_action = body.corrective_action
-    db.commit()
+    alert_job = None
     if BY_NO[check_no].critical and body.status == CheckStatus.FAIL and previous_status != CheckStatus.FAIL:
-        alerts.notify_critical(insp, check_no, body.comment or chk.reason, by=user.full_name or user.username)
+        alert_job = alerts.notify_critical(db, insp, check_no, body.comment or chk.reason,
+                                           by=user.full_name or user.username)
+    db.commit()
+    jobs.kick(db, alert_job)
     return _out(insp)
 
 

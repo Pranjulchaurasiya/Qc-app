@@ -82,6 +82,14 @@ class Settings(BaseSettings):
     agent_max_attempts: int = 3         # restarts per job before it is marked failed
     agent_poll_seconds: float = 2
 
+    # Background jobs (AI root cause, critical alerts) are kept in the database so a restart never loses them.
+    # "embedded" = every API process also polls for due / left-over jobs; "off" = only the instant run after saving.
+    job_runner: str = "embedded"
+    job_poll_seconds: float = 15
+    job_stale_seconds: float = 300      # "running" this long = its process died; run it again (> AI timeout x tries)
+    job_max_attempts: int = 5
+    job_retry_seconds: float = 30       # first retry after an error; doubles each time (max 1 h)
+
     log_level: str = "INFO"
     log_format: str = "text"             # "text" or "json" (one JSON object per line, for log collectors)
 

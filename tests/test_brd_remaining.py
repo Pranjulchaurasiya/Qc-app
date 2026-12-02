@@ -15,7 +15,7 @@ from app.checklist import BY_NO
 from app.core.config import settings
 from app.core.database import Base, SessionLocal
 from app.models import CheckResult, CheckStatus, Inspection, InspectionStatus, PurchaseOrder, User
-from app.services import alerts, vendor_performance, verification
+from app.services import alerts, jobs, vendor_performance, verification
 from app.services.ai_vision import AIResult
 from app.services.evidence import record_evidence
 from app.services.verification import CheckInputs, run_check
@@ -102,7 +102,7 @@ def sent(monkeypatch):
     calls = []
     monkeypatch.setattr(settings, "alert_webhook_url", "https://example.invalid/hook")
     monkeypatch.setattr(alerts, "_post", lambda url, payload: calls.append(payload))
-    monkeypatch.setattr(alerts.threading, "Thread",
+    monkeypatch.setattr(jobs.threading, "Thread",
                         lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
     return calls
 
@@ -141,7 +141,7 @@ def test_critical_failure_is_escalated_once(db, sent, monkeypatch):
 
 def test_no_webhook_means_no_message(db, monkeypatch):
     monkeypatch.setattr(settings, "alert_webhook_url", "")
-    assert alerts.notify_critical(_insp(db), 6, "x") is False
+    assert alerts.notify_critical(db, _insp(db), 6, "x") is None
 
 
 def test_alert_list_shows_critical_and_waiting(db):
