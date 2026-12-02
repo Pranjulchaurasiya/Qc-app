@@ -43,6 +43,10 @@ h1 { margin-top: 0; font-size: 22px; } h2 { font-size: 18px; margin: 18px 0 10px
 .list-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .po-card .row, .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .po-card select { width: auto; flex: 1; }
+/* Cards in a row have equal height: keep Size + button at the bottom so they line up across cards. */
+.po-card { display: flex; flex-direction: column; }
+.po-card .row { margin-top: auto; padding-top: 10px; align-items: center; }
+.po-card .row button { flex-basis: 100%; }
 .filters { margin-bottom: 10px; max-width: 320px; }
 
 .insp-head .meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
