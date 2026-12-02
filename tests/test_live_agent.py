@@ -243,3 +243,28 @@ def test_tap_is_the_default_and_unknown_values_wait_for_the_vendor(monkeypatch):
     assert Settings.model_fields["agent_capture"].default == "tap"
     monkeypatch.setattr(settings, "agent_capture", "something-else")
     assert AgentTiming().tap is True and AgentTiming(capture="auto").tap is False
+
+
+def test_tap_during_a_short_video_gap_waits_for_video(client):
+    """Failover test 2026-12-02: video paused ~1-2 s on quality switches; a tap in that gap got "no video" at once
+    (the tap cut the 20 s wait short) and the check was skipped. The agent must wait for the next frames."""
+    iid = _own_inspection(client)
+    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=3, input_timeout_s=2, remind_s=1, capture="tap")
+
+    async def scenario():
+        sampler, msgr = FrameSampler(), FakeMessenger()
+        ctl = InspectionController(iid, sampler, msgr, timing, only=[16])
+        task = asyncio.create_task(ctl.run())
+        while not msgr.of("waiting_for_capture", 16):
+            await asyncio.sleep(0.01)
+        ctl.handle_message({"type": "capture"})        # tap while no frame has arrived for a while
+        await asyncio.sleep(0.5)                       # video comes back half a second later
+        stop = asyncio.Event()
+        feeder = asyncio.create_task(feed(sampler, fabric, stop))
+        await task
+        stop.set()
+        await feeder
+        return msgr
+
+    msgr = asyncio.run(scenario())
+    assert not msgr.of("no_video", 16) and msgr.of("result", 16)

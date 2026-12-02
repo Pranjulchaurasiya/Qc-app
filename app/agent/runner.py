@@ -10,6 +10,9 @@
     4. claims requested jobs (atomic UPDATE, so two runners never start the same job) and starts each agent
        as its own process (video decoding never slows the API down).
   On shutdown it stops its agents and puts their jobs back to "requested", so the next runner restarts them.
+- An agent that crashes while its inspection is in progress is started again (up to AGENT_MAX_ATTEMPTS).
+- Each agent checks it still owns its job (`still_owner`) and leaves the call when another runner took over -
+  a runner killed hard leaves its agents running, and two agents must never run one call.
 """
 import asyncio
 import logging
@@ -57,6 +60,13 @@ def request_agent(db: Session, inspection_id: int, user_id: int | None) -> tuple
     return job, True
 
 
+def still_owner(session_factory: Callable[[], Session], job_id: int, runner: str) -> bool:
+    """For the agent process: is its job still running under the runner that started it?"""
+    with session_factory() as db:
+        job = db.get(AgentJob, job_id)
+        return job is not None and job.status == AgentJobStatus.RUNNING and job.worker == runner
+
+
 def latest_job(db: Session, inspection_id: int) -> AgentJob | None:
     return db.scalar(select(AgentJob).where(AgentJob.inspection_id == inspection_id).order_by(AgentJob.id.desc()))
 
@@ -69,8 +79,9 @@ class Process(Protocol):
 
 
 def spawn_agent_process(job: AgentJob) -> Process:
-    return subprocess.Popen([sys.executable, "-m", "app.agent.livekit_worker", "--inspection", str(job.inspection_id)],
-                            cwd=PROJECT_ROOT)
+    # --job / --runner: the agent checks it still owns the job and leaves the call if another runner took over
+    return subprocess.Popen([sys.executable, "-m", "app.agent.livekit_worker", "--inspection", str(job.inspection_id),
+                             "--job", str(job.id), "--runner", job.worker], cwd=PROJECT_ROOT)
 
 
 def _finish(job: AgentJob, status: AgentJobStatus, when: datetime, exit_code: int | None = None, error: str = "") -> None:
@@ -111,6 +122,15 @@ class AgentRunner:
                 db.refresh(job)   # read the current owner, not a cached one
             # only finish a job this runner still owns (another runner may have taken it over meanwhile)
             if job is not None and job.status == AgentJobStatus.RUNNING and job.worker == self.name:
+                insp = db.get(Inspection, job.inspection_id) if code != 0 else None
+                if (code != 0 and insp is not None and insp.status == InspectionStatus.IN_PROGRESS
+                        and job.attempts < settings.agent_max_attempts):
+                    # crashed mid-call (failover test 2026-12-02: the vendor was left with no agent): start again,
+                    # it continues with the checks still pending
+                    _requeue(job, f"agent exited with code {code} - restarted")
+                    log.warning("agent job %s for inspection %s crashed (exit %s) - restarting", job_id,
+                                job.inspection_id, code)
+                    continue
                 _finish(job, AgentJobStatus.FINISHED if code == 0 else AgentJobStatus.FAILED, now, code,
                         "" if code == 0 else f"agent exited with code {code}")
                 log.info("agent job %s for inspection %s ended (exit %s)", job_id, job.inspection_id, code)

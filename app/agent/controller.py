@@ -251,7 +251,10 @@ class InspectionController:
                 return not (self._goto is not None or self._stop)
 
             best = self.sampler.best_since(window_start)
-            if best is None:  # camera not sending yet
+            if best is None:  # camera not sending yet, or a short gap (weak network / quality switch)
+                # A tap must not cut this wait short: _sleep stops early while _capture is set, so a tap during a
+                # 1 s video gap gave "no video" at once and wasted the check (failover test 2026-12-02).
+                self._capture = False
                 await self._sleep(self.t.no_video_timeout_s, until=lambda: self.sampler.best_since(window_start) is not None)
                 best = self.sampler.best_since(window_start)
             self.sampler.decode_barcodes = False

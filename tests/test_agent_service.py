@@ -107,16 +107,61 @@ def test_finished_agent_frees_the_inspection(Session):
     assert created and new.id != job.id
 
 
-def test_crashed_agent_is_marked_failed(Session):
+def test_crashed_agent_is_restarted_then_failed_after_max_attempts(Session, monkeypatch):
+    """Failover test 2026-12-02: a crashed agent left the vendor mid-call with no agent. It now restarts."""
+    monkeypatch.setattr(settings, "agent_max_attempts", 2)
     iid = _inspection(Session)
     with Session() as db:
         job, _ = request_agent(db, iid, None)
     a, started = _runner(Session, "a")
     a.tick(T0)
-    started[0][1].code = 1
-    a.tick(T0)
+    started[0][1].code = 1                       # crash
+    a.tick(T0 + timedelta(seconds=2))            # reaped -> requeued -> started again in the same pass
     j = _job(Session, job.id)
-    assert j.status == AgentJobStatus.FAILED and "code 1" in j.error
+    assert j.status == AgentJobStatus.RUNNING and j.attempts == 2 and "restarted" in j.error and len(started) == 2
+    started[1][1].code = 1                       # crashes again: attempts used up
+    a.tick(T0 + timedelta(seconds=4))
+    j = _job(Session, job.id)
+    assert j.status == AgentJobStatus.FAILED and "code 1" in j.error and j.active_slot is None and len(started) == 2
+
+
+def test_crashed_agent_of_a_closed_inspection_is_not_restarted(Session):
+    iid = _inspection(Session)
+    with Session() as db:
+        job, _ = request_agent(db, iid, None)
+    a, started = _runner(Session, "a")
+    a.tick(T0)
+    with Session() as db:
+        db.get(Inspection, iid).status = InspectionStatus.SUBMITTED
+        db.commit()
+    started[0][1].code = 1
+    a.tick(T0 + timedelta(seconds=2))
+    assert _job(Session, job.id).status == AgentJobStatus.FAILED and len(started) == 1
+
+
+def test_agent_knows_when_its_job_was_taken_over(Session):
+    """A runner killed hard leaves its agent running; the agent must notice the takeover and leave the call."""
+    from app.agent.runner import still_owner
+    iid = _inspection(Session)
+    with Session() as db:
+        job, _ = request_agent(db, iid, None)
+    old, _ = _runner(Session, "old")
+    old.tick(T0)
+    assert still_owner(Session, job.id, "old")
+    new, _ = _runner(Session, "new")               # "old" is dead: no heartbeat for longer than the stale limit
+    new.tick(T0 + timedelta(seconds=settings.agent_stale_seconds + 5))
+    assert _job(Session, job.id).worker == "new"
+    assert not still_owner(Session, job.id, "old") and still_owner(Session, job.id, "new")
+    assert not still_owner(Session, 999999, "new")
+
+
+def test_runner_tells_the_agent_its_job_and_owner(monkeypatch):
+    from types import SimpleNamespace
+    from app.agent import runner
+    calls = []
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda args, cwd: calls.append(args) or SimpleNamespace(pid=1))
+    runner.spawn_agent_process(SimpleNamespace(id=7, inspection_id=3, worker="host:42"))
+    assert calls[0][-6:] == ["--inspection", "3", "--job", "7", "--runner", "host:42"]
 
 
 def test_job_for_closed_inspection_is_cancelled(Session):

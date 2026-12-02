@@ -21,6 +21,7 @@ from app.services import video
 
 TOPIC = "qc"
 SAMPLE_FPS = 3          # frames per second analysed (video itself stays full rate for humans)
+OWNER_CHECK_S = 5       # how often the agent checks it still owns its job
 log = logging.getLogger("qc.agent")
 
 
@@ -59,7 +60,25 @@ async def _consume_video(track: rtc.Track, sampler: FrameSampler) -> None:
         await stream.aclose()
 
 
-async def run_agent(inspection_id: int, timing: AgentTiming | None = None) -> None:
+async def _watch_ownership(job_id: int, runner: str, controller: InspectionController) -> None:
+    """Leave the call when this agent's job was taken over (its runner was stopped hard and another one
+    restarted the job): otherwise two agents would talk to the same vendor (failover test 2026-12-02)."""
+    from app.agent.runner import still_owner
+    while True:
+        await asyncio.sleep(OWNER_CHECK_S)
+        try:
+            owned = await asyncio.to_thread(still_owner, SessionLocal, job_id, runner)
+        except Exception:   # database briefly unreachable: keep working, check again
+            log.exception("ownership check failed")
+            continue
+        if not owned:
+            log.warning("job %s is no longer owned by %s - leaving the call", job_id, runner)
+            controller.handle_message({"type": "stop"})
+            return
+
+
+async def run_agent(inspection_id: int, timing: AgentTiming | None = None, job_id: int | None = None,
+                    runner: str = "") -> None:
     if not video.livekit_enabled():
         raise SystemExit("LiveKit is not configured (LIVEKIT_URL / LIVEKIT_API_KEY / LIVEKIT_API_SECRET)")
     with SessionLocal() as db:
@@ -120,9 +139,12 @@ async def run_agent(inspection_id: int, timing: AgentTiming | None = None) -> No
     token = video.room_token(room_name, f"qc-agent-{inspection_id}", "QC Agent", can_publish=False, hidden=True)
     await room.connect(settings.livekit_url, token)
     log.info("joined room %s", room_name)
+    watch = asyncio.create_task(_watch_ownership(job_id, runner, controller)) if job_id and runner else None
     try:
         await controller.run()
     finally:
+        if watch:
+            watch.cancel()
         for t in list(video_tasks):
             t.cancel()
         if not disconnected.is_set():
@@ -134,9 +156,11 @@ def main() -> None:
     p.add_argument("--inspection", type=int, required=True)
     p.add_argument("--settle", type=float, default=3.0, help="seconds to position item after instruction")
     p.add_argument("--window", type=float, default=4.0, help="seconds of video watched per check")
+    p.add_argument("--job", type=int, default=None, help="agent job id (set by the runner)")
+    p.add_argument("--runner", default="", help="name of the runner that owns the job (set by the runner)")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    asyncio.run(run_agent(args.inspection, AgentTiming(settle_s=args.settle, window_s=args.window)))
+    asyncio.run(run_agent(args.inspection, AgentTiming(settle_s=args.settle, window_s=args.window), args.job, args.runner))
 
 
 if __name__ == "__main__":
