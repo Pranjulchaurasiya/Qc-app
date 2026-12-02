@@ -145,9 +145,12 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
     po = insp.po
     quality = imaging.assess_quality(frame)
     q = {"sharpness": round(quality.sharpness, 1), "brightness": round(quality.brightness, 1)}
-    ai_based = check.method in {Method.COLOR_COMPARE, Method.OCR_MATCH, Method.VISUAL_COMPARE,
-                                Method.DEFECT_SCAN, Method.DOCUMENT_RECONCILE}
-    if ai_based and not quality.ok:
+    # Photos the AI must read or judge go through the blur / brightness gate (#21: checks 17-20 read the supplier
+    # print from the photo, so they are gated too). Check 6 is gated inside: a barcode decoded from the photo is
+    # exact even on a soft image, so only "nothing decoded" + bad photo becomes a reshow.
+    gated = check.method in {Method.COLOR_COMPARE, Method.OCR_MATCH, Method.VISUAL_COMPARE,
+                             Method.DEFECT_SCAN, Method.DOCUMENT_RECONCILE, Method.VENDOR_MASTER}
+    if gated and not quality.ok:
         return _manual("", "Reshow item: " + " ".join(quality.issues), quality=q)
 
     ai = get_provider()
@@ -174,7 +177,7 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
             return _ocr_match(db, insp, check, frame, q)
 
         case Method.BARCODE_MATCH:
-            return _barcode_taffeta(insp, check, frame, inp, q)
+            return _barcode_taffeta(insp, check, frame, inp, q, None if quality.ok else quality.issues)
 
         case Method.VISUAL_COMPARE | Method.DEFECT_SCAN:
             ref = None
@@ -264,23 +267,26 @@ def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: 
                    r.observed_text, reason, extracted, ai_decided=True)
 
 
-def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: CheckInputs, q: dict) -> Outcome:
+def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: CheckInputs, q: dict,
+                     blur_issues: list[str] | None = None) -> Outcome:
     """BRD 4B: Match / Mismatch / Unable to Read. Missing, unreadable, duplicate or mismatched identifiers are flagged."""
     po = insp.po
-    c = po_data.codes_for(po, insp.size)   # this size's barcode / taffeta / article
+    ids = po_data.codes_for(po, insp.size)   # this size's barcode / taffeta / article
     raw = [c.strip() for c in inp.codes + barcode.decode(frame) if c and c.strip()]
     links = list(dict.fromkeys(c for c in raw if _is_web_link(c)))
     codes = list(dict.fromkeys(c for c in raw if not _is_web_link(c)))
-    expected = f"barcode {c.barcode_number}, taffeta {c.taffeta_number}, article {c.article_number}"
+    expected = f"barcode {ids.barcode_number}, taffeta {ids.taffeta_number}, article {ids.article_number}"
     observed = ", ".join(codes)
     extracted = {"codes": codes, "ignored_links": links, **q}
-    known = {_norm(c.barcode_number), _norm(c.taffeta_number)} - {""}
+    known = {_norm(ids.barcode_number), _norm(ids.taffeta_number)} - {""}
     norm_codes = {_norm(c) for c in codes}
-    found_bar = bool(_norm(c.barcode_number)) and _norm(c.barcode_number) in norm_codes
-    found_taf = bool(_norm(c.taffeta_number)) and _norm(c.taffeta_number) in norm_codes
+    found_bar = bool(_norm(ids.barcode_number)) and _norm(ids.barcode_number) in norm_codes
+    found_taf = bool(_norm(ids.taffeta_number)) and _norm(ids.taffeta_number) in norm_codes
     others = [c for c in codes if _norm(c) not in known]
 
     if not codes:
+        if blur_issues:   # nothing decoded and the photo is blurry / dark: tell the vendor why, so the agent asks again
+            return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, "", "Reshow item: " + " ".join(blur_issues), extracted)
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, "", "Unable to read - show labels closer.", extracted)
     if not found_bar:
         if not others:  # only the taffeta code was seen
@@ -294,9 +300,9 @@ def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: Check
                      "(article number, style number, taffeta number, color, size). Put them all in observed_text.", frame))
     extracted["ai"] = r.__dict__
     text = r.observed_text if r.verdict != "unsure" else ""
-    taffeta_by_ai = not found_taf and r.verdict != "fail" and _contains(c.taffeta_number, text)
+    taffeta_by_ai = not found_taf and r.verdict != "fail" and _contains(ids.taffeta_number, text)
     found_taf = found_taf or taffeta_by_ai
-    article_seen = _contains(c.article_number, text) or _contains(po.style_number, text)
+    article_seen = _contains(ids.article_number, text) or _contains(po.style_number, text)
 
     if others:
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed,
@@ -310,9 +316,9 @@ def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: Check
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed, "Barcode OK, taffeta number not confirmed.", extracted)
     if text and not article_seen:
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, f"{observed}; labels read: {text}",
-                       f"Article {c.article_number} / style {po.style_number} not found on the labels - QC to verify.",
+                       f"Article {ids.article_number} / style {po.style_number} not found on the labels - QC to verify.",
                        extracted)
-    article_note = (f" Article / style {c.article_number} found on labels." if article_seen
+    article_note = (f" Article / style {ids.article_number} found on labels." if article_seen
                     else " Article / style text not read - identified by the barcode.")
     if taffeta_by_ai:
         return Outcome(from_ai("pass", r.confidence), r.confidence, expected, f"{observed}; labels read: {text}",
