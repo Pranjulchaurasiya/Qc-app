@@ -556,3 +556,12 @@ $("#ref-form").addEventListener("submit", async (ev) => {
   if (S.token) { try { await afterLogin(); return; } catch { S.token = null; } }
   show("view-login");
 })();
+
+/* the pinned video sits right under the sticky top bar, whose height changes when it wraps on a phone */
+(() => {
+  const bar = document.querySelector(".topbar");
+  if (!bar) return;
+  const set = () => document.documentElement.style.setProperty("--topbar-h", `${bar.offsetHeight}px`);
+  set();
+  if (window.ResizeObserver) new ResizeObserver(set).observe(bar); else window.addEventListener("resize", set);
+})();

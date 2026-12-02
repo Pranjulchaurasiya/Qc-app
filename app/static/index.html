@@ -69,6 +69,7 @@
 
     <div class="insp-body">
       <div class="left">
+        <div class="stage"><!-- video + buttons stay pinned while the checklist scrolls -->
         <div class="video-wrap">
           <video id="cam" autoplay playsinline muted></video>
           <div id="video-placeholder" class="video-placeholder">Camera off</div>
@@ -87,6 +88,7 @@
           <button id="btn-skip" class="ghost">Skip check</button>
           <button id="btn-help" class="ghost">Ask QC for help</button>
           <button id="btn-camera" class="ghost">Switch camera</button>
+        </div>
         </div>
 
         <form id="readings-form" class="card readings" hidden>
