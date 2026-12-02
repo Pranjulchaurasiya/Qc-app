@@ -1,6 +1,6 @@
 import json
 
-from conftest import flat_jpeg, login, textured_jpeg
+from conftest import flat_jpeg, login, own_vendor_and_po, textured_jpeg
 
 
 def _evidence(client, h, insp_id, no, img, **form):
@@ -11,13 +11,12 @@ def _evidence(client, h, insp_id, no, img, **form):
 
 
 def test_full_inspection_flow(client):
-    vendor = login(client, "vendor1", "vendor123")
+    vendor, po = own_vendor_and_po(client)
     qc = login(client, "qc", "qc123")
     approver = login(client, "approver", "approver123")
 
     pos = client.get("/api/pos", headers=vendor).json()
-    assert [p["po_number"] for p in pos] == ["PO-1001"]
-    po = pos[0]
+    assert [p["po_number"] for p in pos] == [po["po_number"]]          # a vendor sees only its own POs
 
     # QC uploads the approved PPS reference
     r = client.post(f"/api/pos/{po['id']}/references", headers=qc, data={"kind": "pps", "color_name": "NAVY BLUE"},
@@ -96,10 +95,9 @@ def test_full_inspection_flow(client):
 
 
 def test_critical_failure_blocks_approval(client):
-    vendor = login(client, "vendor1", "vendor123")
+    vendor, po = own_vendor_and_po(client)
     qc = login(client, "qc", "qc123")
     approver = login(client, "approver", "approver123")
-    po = client.get("/api/pos", headers=vendor).json()[0]
     iid = client.post("/api/inspections", headers=vendor, json={"po_id": po["id"], "color_name": "NAVY BLUE", "size": "S"}).json()["id"]
     for no in range(1, 21):
         if no == 6:   # QC reads a wrong barcode -> critical failure

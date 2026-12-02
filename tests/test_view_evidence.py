@@ -1,15 +1,9 @@
-# Runs last (file name order): it adds a V001 PO, and earlier tests expect PO-1001 to be the only one.
-from conftest import login, textured_jpeg
+from conftest import login, own_vendor_and_po, textured_jpeg
 
 
 def test_qc_can_view_vendor_capture(client):
-    vendor = login(client, "vendor1", "vendor123")
+    vendor, po = own_vendor_and_po(client)   # own vendor + PO: no clash with other tests, any order
     qc = login(client, "qc", "qc123")
-    admin = login(client, "admin", "admin123")
-    # own PO so this test doesn't collide with inspections opened by other tests
-    po = client.post("/api/pos", headers=admin, json={
-        "po_number": "PO-EV-1", "vendor_code": "V001", "article_number": "A", "style_number": "S", "color_name": "NAVY BLUE",
-        "mc": "10", "barcode_number": "1", "taffeta_number": "2", "sizes": ["M"]}).json()
     iid = client.post("/api/inspections", headers=vendor, json={"po_id": po["id"], "color_name": "NAVY BLUE", "size": "M"}).json()["id"]
     img = textured_jpeg(seed=7)
     r = client.post(f"/api/inspections/{iid}/checks/2/evidence", headers=vendor, files={"frame": ("f.jpg", img, "image/jpeg")})

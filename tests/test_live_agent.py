@@ -3,7 +3,7 @@ import asyncio
 
 import numpy as np
 import pytest
-from conftest import login
+from conftest import login, own_vendor_and_po
 from PIL import Image
 
 from app.agent.controller import AgentTiming, InspectionController
@@ -44,8 +44,7 @@ async def feed(sampler, frame_fn, stop: asyncio.Event, fps=30):
 
 
 def new_inspection(client, size):
-    vendor = login(client, "vendor1", "vendor123")
-    po = client.get("/api/pos", headers=vendor).json()[0]
+    vendor, po = own_vendor_and_po(client)
     r = client.post("/api/inspections", headers=vendor, json={"po_id": po["id"], "color_name": "NAVY BLUE", "size": size})
     assert r.status_code == 201, r.text
     return r.json()["id"], vendor
@@ -126,13 +125,11 @@ def test_agent_asks_to_reshow_blurry_frames_and_reads_barcode_from_video(client)
 
 
 def test_agent_reports_missing_video(client):
-    vendor = login(client, "vendor1", "vendor123")
-    insp = next(i for i in client.get("/api/inspections", headers=vendor).json()
-                if i["status"] == "in_progress" and i["size"] == "S")   # from the previous test; check 12 still pending
+    iid, _ = new_inspection(client, "S")   # its own inspection (before: the previous test's - order mattered)
 
     async def scenario():
         msgr = FakeMessenger()
-        await InspectionController(insp["id"], FrameSampler(), msgr, FAST, only=[12]).run()
+        await InspectionController(iid, FrameSampler(), msgr, FAST, only=[12]).run()
         return msgr
 
     msgr = asyncio.run(scenario())

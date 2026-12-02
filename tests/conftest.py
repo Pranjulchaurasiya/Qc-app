@@ -21,6 +21,15 @@ os.environ["STORAGE_DIR"] = f"{_tmp}/storage"
 os.environ["AI_PROVIDER"] = "mock"
 os.environ["GEMINI_API_KEY"] = ""          # never call the real AI from tests, even with a key in .env
 os.environ["ANTHROPIC_API_KEY"] = ""
+# Never reach real outside services from tests (found 2026-12-02: with the LiveKit keys from .env the test app ran
+# the agent runner, which started a REAL agent for test inspection 1 in LiveKit room "qc-1" - the same room name as
+# a real inspection - and its DB polling made test_performance's query counts flaky). Tests that need LiveKit set
+# fake keys themselves.
+os.environ["AGENT_RUNNER"] = "off"
+os.environ["LIVEKIT_URL"] = ""
+os.environ["LIVEKIT_API_KEY"] = ""
+os.environ["LIVEKIT_API_SECRET"] = ""
+os.environ["ALERT_WEBHOOK_URL"] = ""
 os.environ["AUTH_ENABLED"] = "true"   # tests cover login + permissions; test_no_auth switches it off
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 os.environ["SEED_DEMO_DATA"] = "true"
@@ -38,6 +47,28 @@ from app.main import app  # noqa: E402
 def client():
     with TestClient(app) as c:
         yield c
+
+
+# Same values as the demo PO-1001 (app/seed.py), so a test can have its own copy instead of sharing PO-1001.
+DEMO_PO = dict(asn_number="ASN-5001", article_number="ART-7788", style_number="ST-7788", color_name="NAVY BLUE",
+               mc="20 PCS / CTN", barcode_number="8901234567890", taffeta_number="TF-7788-M", sizes=["S", "M", "L"],
+               weight_target_g=210, weight_tolerance_g=10, gsm_target=180, gsm_tolerance=8,
+               size_chart={"M": {"chest_cm": [52, 1.0], "length_cm": [70, 1.5]}},
+               packing_norms={"pcs_per_inner": 5, "inners_per_carton": 4}, order_qty=1200)
+
+
+def own_vendor_and_po(client, **po_fields) -> tuple[dict, dict]:
+    """A new vendor (own vendor code) with one PO like PO-1001. Tests that use this share nothing, so they pass
+    in any order (LEFT_WORK #23). Returns (vendor login headers, PO)."""
+    import uuid
+    admin = login(client, "admin", "admin123")
+    code, name = f"V-{uuid.uuid4().hex[:6]}", f"vendor-{uuid.uuid4().hex[:6]}"
+    assert client.post("/api/users", headers=admin, json={"username": name, "password": "secret-pass-1",
+                                                          "role": "vendor", "vendor_code": code}).status_code == 201
+    r = client.post("/api/pos", headers=admin, json={"po_number": f"PO-{uuid.uuid4().hex[:8]}", "vendor_code": code,
+                                                     **(DEMO_PO | po_fields)})
+    assert r.status_code == 201, r.text
+    return login(client, name, "secret-pass-1"), r.json()
 
 
 def login(client, user, pw):
