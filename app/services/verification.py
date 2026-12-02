@@ -211,12 +211,18 @@ _VISUAL_POINTS = {
 }
 
 
+# Reading tasks: the AI is not given the PO values - the system compares. Without this, Gemini answered "unsure,
+# PO color name was not provided" on a perfectly read tag (live test 2026-12-01) and the check went to QC.
+READ_ONLY = (" Only read - you are not given the PO values and must not compare them; the system compares."
+             " verdict: \"pass\" if it is clearly readable, \"unsure\" if it is not visible or not readable.")
+
+
 def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: dict) -> Outcome:
     po = insp.po
     ai = get_provider()
     expected = insp.size if check.po_field == "size" else str(getattr(po, check.po_field or "", ""))
     label = {"size": "size", "color_name": "color name", "mc": "master carton (MC) details"}.get(check.po_field, check.po_field)
-    r = ai.analyze(VisionTask(check.title, f"Read the {label} exactly as printed. Put it in observed_text.", frame))
+    r = ai.analyze(VisionTask(check.title, f"Read the {label} exactly as printed. Put it in observed_text." + READ_ONLY, frame))
     extracted = {"ai": r.__dict__, **q}
     if r.verdict == "unsure" or not r.observed_text:
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, r.observed_text, r.reason, extracted)
@@ -314,7 +320,7 @@ def _packing_list(insp: Inspection, check: CheckDef, frame: bytes, q: dict) -> O
         need["ASN quantity"] = str(asn_qty)
     r = get_provider().analyze(VisionTask(
         check.title, "Read this packing list. Copy the PO number, ASN number, article, color, sizes, quantities and "
-                     "the total quantity (as 'TOTAL <number>') into observed_text.", frame))
+                     "the total quantity (as 'TOTAL <number>') into observed_text." + READ_ONLY, frame))
     expected = ", ".join(f"{k} {v}" for k, v in need.items())
     extracted = {"ai": r.__dict__, "asn_qty": asn_qty, **q}
     if r.verdict == "unsure":
@@ -525,7 +531,8 @@ def _display_check(check: CheckDef, frame: bytes | None, typed: float) -> tuple[
         return False, "", {}
     r = get_provider().analyze(VisionTask(
         check.title, "Read the number shown on the weighing scale / GSM tester display exactly. "
-                     "Put only that number in observed_text; leave it empty if the display is not visible.", frame))
+                     "Put only that number in observed_text; leave it empty if the display is not visible." + READ_ONLY,
+        frame))
     shown = _reading(re.sub(r"[^0-9.\-]", "", r.observed_text)) if r.verdict != "unsure" and r.observed_text else None
     extra = {"display_ai": r.__dict__, "display_value": shown}
     if shown is None:

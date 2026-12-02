@@ -223,3 +223,14 @@ def test_po_supplier_and_asn_api(client):
     assert r.status_code == 200 and r.json()["asn_number"] == "ASN-9"
     assert client.delete(f"{url}/suppliers/zip", headers=admin).status_code == 204
     assert client.get(f"{url}/suppliers", headers=qc).json() == []
+
+
+def test_reading_tasks_tell_the_ai_not_to_compare(monkeypatch, auto):
+    """Live test 2026-12-01: Gemini read 'ALMOND BROWN' but answered unsure 'PO color name was not provided'."""
+    asked = []
+    fake = SimpleNamespace(analyze=lambda task: asked.append(task.instruction) or AIResult("pass", 0.9, "NAVY", "", []))
+    monkeypatch.setattr(verification, "get_provider", lambda: fake)
+    assert _run(2, _insp(color_name="NAVY")).status == CheckStatus.PASS
+    _run(14, _insp())
+    _run(8, _insp(), measured={"weight_g": 205})
+    assert len(asked) == 3 and all(verification.READ_ONLY in a for a in asked)
