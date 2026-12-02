@@ -267,16 +267,17 @@ def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: 
 def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: CheckInputs, q: dict) -> Outcome:
     """BRD 4B: Match / Mismatch / Unable to Read. Missing, unreadable, duplicate or mismatched identifiers are flagged."""
     po = insp.po
+    c = po_data.codes_for(po, insp.size)   # this size's barcode / taffeta / article
     raw = [c.strip() for c in inp.codes + barcode.decode(frame) if c and c.strip()]
     links = list(dict.fromkeys(c for c in raw if _is_web_link(c)))
     codes = list(dict.fromkeys(c for c in raw if not _is_web_link(c)))
-    expected = f"barcode {po.barcode_number}, taffeta {po.taffeta_number}, article {po.article_number}"
+    expected = f"barcode {c.barcode_number}, taffeta {c.taffeta_number}, article {c.article_number}"
     observed = ", ".join(codes)
     extracted = {"codes": codes, "ignored_links": links, **q}
-    known = {_norm(po.barcode_number), _norm(po.taffeta_number)} - {""}
+    known = {_norm(c.barcode_number), _norm(c.taffeta_number)} - {""}
     norm_codes = {_norm(c) for c in codes}
-    found_bar = bool(_norm(po.barcode_number)) and _norm(po.barcode_number) in norm_codes
-    found_taf = bool(_norm(po.taffeta_number)) and _norm(po.taffeta_number) in norm_codes
+    found_bar = bool(_norm(c.barcode_number)) and _norm(c.barcode_number) in norm_codes
+    found_taf = bool(_norm(c.taffeta_number)) and _norm(c.taffeta_number) in norm_codes
     others = [c for c in codes if _norm(c) not in known]
 
     if not codes:
@@ -293,9 +294,9 @@ def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: Check
                      "(article number, style number, taffeta number, color, size). Put them all in observed_text.", frame))
     extracted["ai"] = r.__dict__
     text = r.observed_text if r.verdict != "unsure" else ""
-    taffeta_by_ai = not found_taf and r.verdict != "fail" and _contains(po.taffeta_number, text)
+    taffeta_by_ai = not found_taf and r.verdict != "fail" and _contains(c.taffeta_number, text)
     found_taf = found_taf or taffeta_by_ai
-    article_seen = _contains(po.article_number, text) or _contains(po.style_number, text)
+    article_seen = _contains(c.article_number, text) or _contains(po.style_number, text)
 
     if others:
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed,
@@ -309,9 +310,9 @@ def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: Check
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed, "Barcode OK, taffeta number not confirmed.", extracted)
     if text and not article_seen:
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, f"{observed}; labels read: {text}",
-                       f"Article {po.article_number} / style {po.style_number} not found on the labels - QC to verify.",
+                       f"Article {c.article_number} / style {po.style_number} not found on the labels - QC to verify.",
                        extracted)
-    article_note = (f" Article / style {po.article_number} found on labels." if article_seen
+    article_note = (f" Article / style {c.article_number} found on labels." if article_seen
                     else " Article / style text not read - identified by the barcode.")
     if taffeta_by_ai:
         return Outcome(from_ai("pass", r.confidence), r.confidence, expected, f"{observed}; labels read: {text}",
@@ -325,7 +326,8 @@ def _packing_list(insp: Inspection, check: CheckDef, frame: bytes, q: dict) -> O
     PO quantity is flagged for QC."""
     po = insp.po
     asn_qty = po_data.asn_quantity(po)
-    need = {"PO": po.po_number, "article": po.article_number, "color": insp.color_name, "size": insp.size}
+    need = {"PO": po.po_number, "article": po_data.codes_for(po, insp.size).article_number,
+            "color": insp.color_name, "size": insp.size}
     if po.asn_number:
         need["ASN"] = po.asn_number
     if asn_qty is not None:
@@ -435,7 +437,7 @@ def _nominated_vendor(db: Session, insp: Inspection, check: CheckDef, frame: byt
     if check.vendor_category == "carton":
         # BRD 4D: grade, dimensions and board strength cannot be established from video, so the carton never
         # passes automatically. A visible defect can still fail it.
-        marks = {"PO": po.po_number, "article": po.article_number}
+        marks = {"PO": po.po_number, "article": po_data.codes_for(po, insp.size).article_number}
         missing = [k for k, v in marks.items() if not _contains(v, r.observed_text)]
         marks_note = f"Markings missing: {', '.join(missing)}." if missing else "PO and article markings found."
         if status == CheckStatus.FAIL:

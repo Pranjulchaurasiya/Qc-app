@@ -16,7 +16,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
 from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ReviewIn, VideoTokenOut
-from app.services import alerts, autopilot, rca, report, storage, uploads, video
+from app.services import alerts, autopilot, po_data, rca, report, storage, uploads, video
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence
 from app.services.verification import CheckInputs, applicable_references, required_inputs
@@ -37,7 +37,7 @@ def _out(insp: Inspection, with_rca: bool = True) -> InspectionOut:
     s = summarize(insp)
     po = insp.po
     return InspectionOut.model_validate(insp).model_copy(update={
-        "po_number": po.po_number, "asn_number": po.asn_number, "article_number": po.article_number,
+        "po_number": po.po_number, "asn_number": po.asn_number, "article_number": po_data.codes_for(po, insp.size).article_number,
         "vendor_code": po.vendor_code, "progress": s["progress"], "summary": s["state"],
         "checks": [_check_out(c, insp, with_rca) for c in insp.checks]})
 

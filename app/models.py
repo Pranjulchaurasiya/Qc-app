@@ -74,6 +74,10 @@ class PurchaseOrder(Base):
     # {"M": {"chest_cm": [52, 1.0], "length_cm": [70, 1.5]}}  -> [target, +/- tolerance]
     size_chart: Mapped[dict] = mapped_column(JSON, default=dict)
     packing_norms: Mapped[dict] = mapped_column(JSON, default=dict)  # {"pcs_per_inner": 5, ...}
+    # Per-size identifiers when each size has its own (real PO 5100192172: S 1122111417001 / 84693766 ...
+    # XXL 1122111417005 / 84693770): {"S": {"article_number": "...", "barcode_number": "...",
+    # "taffeta_number": "..."}}. A size or field not listed uses the PO-level value (po_data.codes_for).
+    size_codes: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     order_qty: Mapped[int] = mapped_column(Integer, default=0)
 
     references: Mapped[list["ReferenceAsset"]] = relationship(back_populates="po", cascade="all, delete-orphan")

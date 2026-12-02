@@ -2,7 +2,7 @@ import math
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ORM(BaseModel):
@@ -33,6 +33,7 @@ class POOut(ORM):
     gsm_tolerance: float | None
     size_chart: dict
     packing_norms: dict
+    size_codes: dict = {}
     order_qty: int
 
 
@@ -57,6 +58,26 @@ def _check_size_chart(chart: object) -> object:
             if tol < 0:
                 raise ValueError(f"size_chart[{size!r}][{point!r}] must be finite numbers with tolerance >= 0")
     return chart
+
+
+_CODE_FIELDS = ("article_number", "barcode_number", "taffeta_number")
+
+
+def _check_size_codes(codes: object) -> object:
+    """{"S": {"article_number": "...", "barcode_number": "...", "taffeta_number": "..."}} - any of the three."""
+    if codes is None:
+        return codes
+    if not isinstance(codes, dict):
+        raise ValueError("size_codes must be a JSON object")
+    for size, fields in codes.items():
+        if not isinstance(size, str) or not isinstance(fields, dict) or not fields:
+            raise ValueError("size_codes must map size to {article_number / barcode_number / taffeta_number: value}")
+        for key, value in fields.items():
+            if key not in _CODE_FIELDS:
+                raise ValueError(f"size_codes[{size!r}]: unknown field {key!r} (allowed: {', '.join(_CODE_FIELDS)})")
+            if not isinstance(value, str) or not value.strip() or len(value) > 64:
+                raise ValueError(f"size_codes[{size!r}][{key!r}] must be text of 1-64 characters")
+    return {size: {k: v.strip() for k, v in fields.items()} for size, fields in codes.items()}
 
 
 def _check_packing_norms(norms: object) -> object:
@@ -88,10 +109,19 @@ class POCreate(BaseModel):
     gsm_tolerance: float | None = Field(None, ge=0)
     size_chart: dict[str, dict[str, tuple[float, float]]] = {}
     packing_norms: dict[str, float] = {}
+    size_codes: dict[str, dict[str, str]] = {}
     order_qty: int = Field(0, ge=0)
 
     _size_chart = field_validator("size_chart", mode="before")(_check_size_chart)
     _packing = field_validator("packing_norms", mode="before")(_check_packing_norms)
+    _codes = field_validator("size_codes", mode="before")(_check_size_codes)
+
+    @model_validator(mode="after")
+    def _codes_for_po_sizes(self):
+        unknown = set(self.size_codes) - set(self.sizes)
+        if unknown:
+            raise ValueError(f"size_codes has sizes not on the PO: {sorted(unknown)}")
+        return self
 
 
 class POUpdate(BaseModel):
@@ -112,10 +142,12 @@ class POUpdate(BaseModel):
     gsm_tolerance: float | None = Field(None, ge=0)
     size_chart: dict[str, dict[str, tuple[float, float]]] | None = None
     packing_norms: dict[str, float] | None = None
+    size_codes: dict[str, dict[str, str]] | None = None
     order_qty: int | None = Field(None, ge=0)
 
     _size_chart = field_validator("size_chart", mode="before")(_check_size_chart)
     _packing = field_validator("packing_norms", mode="before")(_check_packing_norms)
+    _codes = field_validator("size_codes", mode="before")(_check_size_codes)
 
 
 VENDOR_CATEGORIES = ("carton", "pocketing", "zip", "polybag")

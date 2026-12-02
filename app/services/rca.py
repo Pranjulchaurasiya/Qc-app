@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.checklist import BY_NO
 from app.core.config import settings
 from app.models import CheckResult, CheckStatus, Evidence, Inspection
-from app.services import storage
+from app.services import po_data, storage
 from app.services.ai_vision import FailureContext, MockProvider, NotConfiguredProvider, RCAResult, get_provider
 
 log = logging.getLogger("qc.rca")
@@ -64,7 +64,7 @@ def _context(chk: CheckResult, insp: Inspection, latest: Evidence) -> FailureCon
     return FailureContext(
         check_title=BY_NO[chk.check_no].title, check_method=BY_NO[chk.check_no].method,
         expected=chk.expected_value, observed=chk.observed_value, reason=chk.reason, attempts=attempts,
-        po={"po_number": po.po_number, "article": po.article_number, "color": po.color_name, "size": insp.size,
+        po={"po_number": po.po_number, "article": po_data.codes_for(po, insp.size).article_number, "color": po.color_name, "size": insp.size,
             "weight": [po.weight_target_g, po.weight_tolerance_g], "gsm": [po.gsm_target, po.gsm_tolerance],
             "size_chart": (po.size_chart or {}).get(insp.size), "packing_norms": po.packing_norms,
             "order_qty": po.order_qty},

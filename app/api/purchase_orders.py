@@ -57,6 +57,11 @@ def update_po(po_id: int, body: POUpdate, db: Session = Depends(get_db), user: U
             used = {i.size for i in inspections} - set(changes["sizes"] or [])
             if used:
                 raise HTTPException(409, f"Cannot remove sizes that have inspections: {sorted(used)}")
+    sizes = changes.get("sizes") or po.sizes
+    codes = changes["size_codes"] if changes.get("size_codes") is not None else (po.size_codes or {})
+    unknown = set(codes) - set(sizes)
+    if unknown:
+        raise HTTPException(422, f"size_codes has sizes not on the PO: {sorted(unknown)}")
     for field, value in changes.items():
         if value is None and field not in ("asn_number", "weight_target_g", "weight_tolerance_g",
                                            "gsm_target", "gsm_tolerance"):

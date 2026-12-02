@@ -16,7 +16,7 @@ from PIL import Image
 
 from app.checklist import BY_NO
 from app.models import Inspection, InspectionStatus
-from app.services import storage
+from app.services import po_data, storage
 from app.services.autopilot import is_auto_approved
 from app.services.decision import summarize
 
@@ -59,7 +59,7 @@ def _header(insp, extras: ReportExtras) -> list[tuple[str, object]]:
     return [
         ("Inspection ID", insp.id), ("Created", _when(insp.created_at)),
         ("Vendor", po.vendor_code), ("PO", po.po_number), ("ASN", po.asn_number or ""),
-        ("Article", po.article_number), ("Color", insp.color_name), ("Size", insp.size),
+        ("Article", po_data.codes_for(po, insp.size).article_number), ("Color", insp.color_name), ("Size", insp.size),
         ("Final approval status", insp.status), ("Summary", s["state"]), ("Progress", s["progress"]),
         ("Decided by", "System (autopilot)" if is_auto_approved(insp) else _name(extras, getattr(insp, "decided_by_id", None))),
         ("Decision note", insp.decision_note),
