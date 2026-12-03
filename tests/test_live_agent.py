@@ -325,3 +325,64 @@ def test_after_done_the_agent_leaves_when_idle_and_ignores_stray_taps(client):
     msgr, waited = asyncio.run(scenario())
     assert 0.4 < waited < 3                                       # stayed for the idle time, then left
     assert len(msgr.of("result", 16)) == 1 and len(msgr.of("done")) == 1   # stray taps did nothing
+
+
+def test_tap_counts_down_and_takes_the_photo_after_it(client):
+    """Phone test 2026-12-03: "how can I show the item and tap at the same time?" - the photo was the frame at the
+    tap (a hand on the phone). Now the agent counts down AGENT_CAPTURE_DELAY_S and takes the photo after it."""
+    from app.core.config import Settings
+    assert Settings.model_fields["agent_capture_delay_s"].default == 3
+    iid = _own_inspection(client)
+    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.3, input_timeout_s=2, remind_s=1,
+                         capture="tap", capture_delay_s=0.4, tap_window_s=0.15)
+    hand = lambda: np.full((480, 640, 3), 120, "uint8")     # flat, blurry: would come back "Reshow item"
+    showing = {"frame": hand}
+
+    async def scenario():
+        sampler, msgr = FrameSampler(), FakeMessenger()
+        ctl = InspectionController(iid, sampler, msgr, timing, only=[16])
+        stop = asyncio.Event()
+        feeder = asyncio.create_task(feed(sampler, lambda: showing["frame"](), stop))
+        task = asyncio.create_task(ctl.run())
+        while not msgr.of("waiting_for_capture", 16):
+            await asyncio.sleep(0.01)
+        ctl.handle_message({"type": "capture"})        # tap while the hand is still on the phone
+        await asyncio.sleep(0.2)
+        early = list(msgr.of("result", 16)) + list(msgr.of("reshow", 16))
+        showing["frame"] = fabric                      # item held up during the countdown
+        await task
+        stop.set()
+        await feeder
+        return msgr, early
+
+    msgr, early = asyncio.run(scenario())
+    assert msgr.of("countdown", 16)[0]["seconds"] == 0.4
+    assert early == []                                     # nothing taken during the countdown
+    assert not msgr.of("reshow", 16) and msgr.of("result", 16)   # photo of the item, not the hand
+
+
+def test_second_tap_during_countdown_takes_the_photo_now(client):
+    iid = _own_inspection(client)
+    timing = AgentTiming(settle_s=0.05, window_s=0.1, no_video_timeout_s=0.3, input_timeout_s=2, remind_s=1,
+                         capture="tap", capture_delay_s=5, tap_window_s=0.1)
+
+    async def scenario():
+        sampler, msgr = FrameSampler(), FakeMessenger()
+        ctl = InspectionController(iid, sampler, msgr, timing, only=[16])
+        stop = asyncio.Event()
+        feeder = asyncio.create_task(feed(sampler, fabric, stop))
+        task = asyncio.create_task(ctl.run())
+        while not msgr.of("waiting_for_capture", 16):
+            await asyncio.sleep(0.01)
+        ctl.handle_message({"type": "capture"})
+        while not msgr.of("countdown", 16):
+            await asyncio.sleep(0.01)
+        started = asyncio.get_running_loop().time()
+        ctl.handle_message({"type": "capture"})        # "now"
+        await task
+        stop.set()
+        await feeder
+        return msgr, asyncio.get_running_loop().time() - started
+
+    msgr, took = asyncio.run(scenario())
+    assert msgr.of("result", 16) and took < 3              # did not wait the 5 s countdown

@@ -80,7 +80,7 @@ def explain_now(session_factory, evidence_id: int) -> dict | None:
     """Run the RCA call for one capture and store the result. Safe to call from a background thread."""
     with session_factory() as db:
         ev = db.get(Evidence, evidence_id)
-        if ev is None:
+        if ev is None or ev.discarded_at is not None:   # QC reset the check meanwhile: nothing to explain
             return None
         chk, insp = ev.check, ev.check.inspection
         result = get_provider().explain(_context(chk, insp, ev))
@@ -88,7 +88,8 @@ def explain_now(session_factory, evidence_id: int) -> dict | None:
             return None
         rca = _to_dict(result)
         ev.extracted = {**(ev.extracted or {}), "rca": rca}   # new dict, so the JSON change is saved
-        newest = db.scalar(select(func.max(Evidence.id)).where(Evidence.check_result_id == chk.id))
+        newest = db.scalar(select(func.max(Evidence.id)).where(Evidence.check_result_id == chk.id,
+                                                              Evidence.discarded_at.is_(None)))
         if newest == ev.id:   # a newer capture (e.g. a pass) came in meanwhile: keep the cause as history only
             apply(chk, rca)
         db.commit()

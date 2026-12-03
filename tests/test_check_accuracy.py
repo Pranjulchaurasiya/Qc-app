@@ -14,7 +14,7 @@ from app.models import CheckResult, CheckStatus, Inspection, PurchaseOrder, User
 from app.services import ai_vision, verification
 from app.services.ai_vision import AIResult
 from app.services.evidence import record_evidence
-from app.services.verification import CheckInputs, _contains, required_inputs, run_check
+from app.services.verification import CheckInputs, _contains, _size_matches, required_inputs, run_check
 
 
 @pytest.mark.parametrize("expected,observed,ok", [
@@ -66,6 +66,26 @@ def test_size_label_s_no_longer_matches_l(monkeypatch, auto, label, status):
     assert run_check(None, INSP, BY_NO[5], textured_jpeg(), CheckInputs()).status == status
 
 
+@pytest.mark.parametrize("po,label,ok", [
+    ("M", "MEDIUM", True), ("M", "SIZE: MEDIUM", True), ("M", "M / MEDIUM", True), ("S", "SMALL", True),
+    ("L", "LARGE", True), ("XL", "X-LARGE", True), ("XL", "EXTRA LARGE", True), ("2XL", "XXL", True),
+    ("XXL", "2XL", True), ("3XL", "XXXL", True), ("XS", "EXTRA SMALL", True),
+    ("M", "LARGE", False), ("L", "XL", False), ("L", "X-LARGE", False), ("S", "XS", False), ("S", "EXTRA SMALL", False),
+    ("XL", "XXL", False), ("2XL", "3XL", False), ("M", "100% COTTON", False),
+    ("32", "SIZE 32", True), ("32", "SIZE 34", False),            # other sizes: exact text, as before
+])
+def test_size_names_written_differently_match(po, label, ok):
+    """Phone test 2026-12-03: the label said "MEDIUM", the PO "M" - flagged as a fail."""
+    assert _size_matches(po, label) is ok
+
+
+def test_medium_label_passes_size_check_for_po_size_m(monkeypatch, auto):
+    monkeypatch.setattr(verification, "get_provider", lambda: _Says("MEDIUM"))
+    monkeypatch.setattr(verification, "_reference", lambda db, insp, kind: b"label")
+    out = run_check(None, SimpleNamespace(po=PO, size="M", color_name="NAVY BLUE"), BY_NO[5], textured_jpeg(), CheckInputs())
+    assert out.status == CheckStatus.PASS
+
+
 def test_main_label_and_inner_pack_never_compared_with_sealer(monkeypatch):
     ai = _Says("ok")
     monkeypatch.setattr(verification, "get_provider", lambda: ai)
@@ -83,7 +103,7 @@ def test_reading_only_asked_when_po_has_a_target():
     assert required_inputs(INSP, 10) == []               # no GSM target: do not wait for a reading
     assert required_inputs(INSP, 9) == ["chest_cm"]
     assert required_inputs(SimpleNamespace(po=PO, size="XXL"), 9) == []   # size not in size chart
-    assert required_inputs(INSP, 17) == ["supplier_code"]
+    assert required_inputs(INSP, 17) == []      # supplier comes from the database, never typed by the vendor
     assert required_inputs(INSP, 1) == []
 
 

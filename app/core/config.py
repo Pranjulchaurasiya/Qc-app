@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     # no faces / rooms as evidence or sent to the AI); "auto" = it takes the sharpest frame a few seconds
     # after each instruction.
     agent_capture: str = "tap"
+    # tap mode: seconds between the tap and the photo, so the vendor can put the phone down / hold the item up
+    # (a photo taken at the tap shows a moving hand). A second tap during the countdown takes it at once.
+    agent_capture_delay_s: float = 3
     # After "done" the agent stays in the call so a tap on a check (goto) can redo it; it leaves when the
     # inspection is submitted / decided or after this many seconds without a tap (frees the runner slot).
     agent_idle_after_done_s: float = 600

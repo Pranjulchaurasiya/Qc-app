@@ -20,6 +20,7 @@ dependencies = [
     "zxing-cpp>=2.2",
     "fpdf2>=2.8",
     "alembic>=1.14",
+    "pypdfium2>=5.15.2",
 ]
 
 [project.optional-dependencies]

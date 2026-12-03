@@ -11,14 +11,14 @@ from sqlalchemy.orm import Session
 
 from app.agent.runner import latest_job, request_agent
 from app.api.deps import current_user, get_inspection_for, get_po_for, inspection_load, require
-from app.checklist import BY_NO, CHECKLIST
+from app.checklist import BY_NO, CHECKLIST, SHOWN_REFERENCES, TAG_CHECKS
 from app.core.config import settings
 from app.core.database import get_db
 from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
-from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ReviewIn, VideoTokenOut
-from app.services import alerts, autopilot, jobs, po_data, rca, report, storage, uploads, video
+from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ResetIn, ReviewIn, VideoTokenOut
+from app.services import alerts, autopilot, jobs, po_data, rca, report, sample_features, storage, uploads, video
 from app.services.decision import summarize
-from app.services.evidence import EvidenceError, record_evidence
+from app.services.evidence import EvidenceError, record_evidence, reset_check
 from app.services.verification import CheckInputs, applicable_references, required_inputs
 
 router = APIRouter(prefix="/api/inspections", tags=["inspections"])
@@ -30,7 +30,13 @@ def _check_out(c: CheckResult, insp: Inspection, with_rca: bool = True) -> Check
         "title": d.title, "instruction": d.instruction, "critical": d.critical, "method": d.method,
         "input_fields": required_inputs(insp, c.check_no), "evidence_count": len(c.evidence),
         "evidence_ids": [e.id for e in c.evidence],
-        "ai_rca": rca.latest(c) if with_rca else None})
+        "ai_rca": rca.latest(c) if with_rca else None,
+        "ai_suggestion": _suggestion(c) if with_rca else None})
+
+
+def _suggestion(c: CheckResult) -> str | None:
+    newest = c.evidence[-1] if c.evidence else None
+    return ((newest.extracted or {}).get("outcome") or {}).get("suggestion") if newest is not None else None
 
 
 def _out(insp: Inspection, with_rca: bool = True) -> InspectionOut:
@@ -211,6 +217,19 @@ def review_check(insp_id: int, check_no: int, body: ReviewIn, db: Session = Depe
     return _out(insp)
 
 
+@router.post("/{insp_id}/checks/{check_no}/reset", response_model=InspectionOut)
+def reset_check_captures(insp_id: int, check_no: int, body: ResetIn | None = None, db: Session = Depends(get_db),
+                         user: User = Depends(require(Role.QC, Role.APPROVER))):
+    """QC resets a check (wrong / unclear photo): it goes back to Pending and the vendor captures it again.
+    The earlier photos are kept in the audit trail, not deleted."""
+    insp = get_inspection_for(db, insp_id, user)
+    try:
+        reset_check(db, insp, check_no, user, (body.reason if body else "").strip())
+    except EvidenceError as e:
+        raise HTTPException(409 if "progress" in str(e) or "Nothing" in str(e) else 404, str(e))
+    return _out(insp)
+
+
 @router.post("/{insp_id}/decision", response_model=InspectionOut)
 def final_decision(insp_id: int, body: DecisionIn, db: Session = Depends(get_db),
                    user: User = Depends(require(Role.APPROVER))):
@@ -288,6 +307,33 @@ def reopen(insp_id: int, db: Session = Depends(get_db), user: User = Depends(req
     insp.decided_at = None
     db.commit()
     return _out(insp)
+
+
+@router.get("/{insp_id}/references")
+def inspection_references(insp_id: int, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    """What QC matches each check against: the approved reference images that apply to this inspection's color and
+    size (PP sample, SRM tag / TF artwork, sealer ...) and the expected tag values of this size from the PO."""
+    insp = get_inspection_for(db, insp_id, user)
+    refs = applicable_references(db, insp)
+    # this size's own artwork first, then ones for all sizes
+    refs.sort(key=lambda r: (r.size is None, r.color_name is None))
+    by_kind: dict[str, list[dict]] = {}
+    for r in refs:
+        by_kind.setdefault(r.kind, []).append(
+            {"id": r.id, "kind": r.kind, "size": r.size, "note": r.note,
+             "url": f"/api/pos/{insp.po_id}/references/{r.id}/file", "_ref": r})
+    checks = {}
+    for no, kinds in SHOWN_REFERENCES.items():
+        shown = [x for k in kinds for x in by_kind.get(k, [])]
+        if no in (7, 11, 12, 13) and by_kind.get("sealer"):
+            shown = [x for x in shown if x["kind"] == "sealer"]   # the sealer, when there is one, is what counts
+        if shown:
+            # each sample photo with the features this check compares ("status" pending -> AI still reading it)
+            checks[str(no)] = [{**{k: v for k, v in x.items() if k != "_ref"},
+                                "features": sample_features.for_check(x["_ref"], no),
+                                "features_status": (x["_ref"].features or {}).get("status", "")
+                                if x["kind"] in sample_features.KINDS else ""} for x in shown]
+    return {"tag": po_data.tag_spec(insp.po, insp.size), "tag_checks": list(TAG_CHECKS), "checks": checks}
 
 
 @router.get("/{insp_id}/evidence/{evidence_id}")

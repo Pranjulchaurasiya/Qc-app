@@ -20,7 +20,7 @@ from app.core.logging_setup import request_id, setup_logging
 from app.core.migrate import startup_lock, upgrade_database
 from app.seed import seed
 from app.agent.runner import AgentRunner
-from app.services import autopilot, jobs, video
+from app.services import autopilot, jobs, sample_features, video  # noqa: F401 (registers its job handler)
 
 setup_logging()
 log = logging.getLogger("qc.http")

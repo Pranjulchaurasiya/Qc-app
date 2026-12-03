@@ -164,7 +164,7 @@ def test_carton_from_database_still_needs_qc(ai, auto):
 
 def test_vendor_is_not_asked_to_type_when_database_has_supplier():
     assert required_inputs(_insp(suppliers=[_lot("zip")]), 19) == []
-    assert required_inputs(_insp(), 19) == ["supplier_code"]   # nothing recorded yet: typed fallback
+    assert required_inputs(_insp(), 19) == []   # nothing recorded: the vendor is still never asked to type it
 
 
 # ---------- check 14: packing list vs ASN quantity ----------

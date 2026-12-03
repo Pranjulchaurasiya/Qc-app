@@ -34,6 +34,7 @@ os.environ["JOB_RUNNER"] = "off"   # no job polling during tests (tests call run
 os.environ["AUTH_ENABLED"] = "true"   # tests cover login + permissions; test_no_auth switches it off
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 os.environ["SEED_DEMO_DATA"] = "true"
+os.environ["AGENT_CAPTURE_DELAY_S"] = "0.2"  # short countdown after a tap (default 3 s); tests of it set their own
 os.environ["AGENT_IDLE_AFTER_DONE_S"] = "0"   # agents in tests leave right after "done" (tests of #22 set it)
 
 import numpy as np  # noqa: E402

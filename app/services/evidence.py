@@ -8,16 +8,30 @@ attempt's record ("replaced_review") and cleared, so the check shows the new res
 reviewer's name next to it. A check QC failed cannot turn into a Pass by re-capturing: it goes to
 Manual Review for QC to confirm.
 """
+from datetime import datetime, timezone
+
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.checklist import BY_NO
-from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus
+from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, User
 from app.services import alerts, jobs, rca, storage
 from app.services.verification import CheckInputs, Outcome, release_connection, run_check
 
 
 class EvidenceError(ValueError):
     pass
+
+
+# One tag photo, several checks (user request 2026-12-03): the barcode / price tag captured for check 2 also shows
+# the PRODUCT (MC, check 3) and the barcode / EAN (check 6). Those still pending get the same photo, so the vendor
+# shows the tag once. A shared result is kept only when it is clear; otherwise the check stays pending and the
+# vendor is asked for it as usual.
+SHARED_PHOTO = {2: (3, 6)}
+
+
+def _clear(outcome: Outcome) -> bool:
+    return outcome.status in (CheckStatus.PASS, CheckStatus.FAIL) or outcome.suggestion is not None
 
 
 def _take_review(chk: CheckResult) -> dict | None:
@@ -42,6 +56,27 @@ def _prior_qc_failed(chk: CheckResult, taken_review: dict | None) -> bool:
 
 def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: CheckInputs,
                     source: str = "upload") -> CheckResult:
+    chk = _record(db, insp, check_no, frame, inputs, source)
+    for other in SHARED_PHOTO.get(check_no, ()):
+        target = next((c for c in insp.checks if c.check_no == other), None)
+        if target is None:
+            continue
+        db.refresh(target)
+        if target.status != CheckStatus.PENDING or target.evidence:
+            continue   # already captured / reviewed: never overwritten by a shared photo
+        newest = chk.evidence[-1] if chk.evidence else None
+        tag = ((newest.extracted or {}).get("tag_read") or {}) if newest is not None else {}
+        conf = ((newest.extracted or {}).get("ai") or {}).get("confidence") if newest is not None else None
+        shared_inputs = CheckInputs(tag_read={**tag, "confidence": conf} if tag.get("product") else None)
+        try:
+            _record(db, insp, other, frame, shared_inputs, f"{source}:photo of check {check_no}", only_if_clear=True)
+        except EvidenceError:
+            pass
+    return chk
+
+
+def _record(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: CheckInputs, source: str,
+            only_if_clear: bool = False) -> CheckResult:
     if insp.status != InspectionStatus.IN_PROGRESS:
         raise EvidenceError("Inspection is not in progress")
     chk = next((c for c in insp.checks if c.check_no == check_no), None)
@@ -50,7 +85,6 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
     if not frame:
         raise EvidenceError("Empty frame")
 
-    path = storage.save_file(frame, f"evidence/{insp.id}/{check_no}")
     # Load what the checks read from the PO, then hand the connection back: the AI call can take 5-40 s.
     po = insp.po
     _ = (po.suppliers, po.shipments)
@@ -62,6 +96,10 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
         outcome = Outcome(CheckStatus.MANUAL_REVIEW, None, chk.expected_value, "",
                           f"Automatic check failed ({type(e).__name__}) - QC to verify.")
         extracted = {"error": str(e)}
+    if only_if_clear and not _clear(outcome):
+        db.refresh(chk)
+        return chk   # not clear on the shared photo: stays pending, the vendor shows it for this check
+    path = storage.save_file(frame, f"evidence/{insp.id}/{check_no}")
 
     db.refresh(chk)
     previous_status = chk.status
@@ -72,6 +110,8 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
     if _prior_qc_failed(chk, review) and status == CheckStatus.PASS:
         status = CheckStatus.MANUAL_REVIEW
         reason = f"QC failed this check earlier - QC to confirm the new capture. System: {outcome.reason}"
+    if only_if_clear:
+        reason = f"From the tag photo of check {source.rsplit(' ', 1)[-1]}. {reason}"
 
     chk.ai_status = outcome.status
     chk.status = status
@@ -100,4 +140,35 @@ def record_evidence(db: Session, insp: Inspection, check_no: int, frame: bytes, 
         alert_job = alerts.notify_critical(db, insp, check_no, reason)   # BRD 4C: escalate to the QC authority
     db.commit()
     jobs.kick(db, rca_job, alert_job)
+    return chk
+
+
+def reset_check(db: Session, insp: Inspection, check_no: int, user: User, reason: str = "") -> CheckResult:
+    """QC resets a check: its captures stop counting and it goes back to Pending, so the vendor captures it again.
+    Nothing is deleted - the earlier captures stay in the audit trail with who reset them, when and why, and the
+    check's state before the reset is stored on the newest of them. Only while the inspection is in progress."""
+    if insp.status != InspectionStatus.IN_PROGRESS:
+        raise EvidenceError("Only an inspection in progress can have a check reset")
+    chk = next((c for c in insp.checks if c.check_no == check_no), None)
+    if chk is None or check_no not in BY_NO:
+        raise EvidenceError("Checklist point not found")
+    if not chk.evidence and chk.status == CheckStatus.PENDING:
+        raise EvidenceError("Nothing to reset - the check is still pending")
+    now = datetime.now(timezone.utc)
+    by = user.full_name or user.username
+    if chk.evidence:
+        newest = chk.evidence[-1]
+        newest.extracted = {**(newest.extracted or {}), "reset": {   # new dict, so the JSON change is saved
+            "by": by, "user_id": user.id, "at": now.isoformat(), "reason": reason,
+            "status_before": chk.status, "ai_status_before": chk.ai_status, "reason_before": chk.reason,
+            "reviewer_id_before": chk.reviewer_id, "reviewer_comment_before": chk.reviewer_comment,
+            "corrective_action_before": chk.corrective_action}}
+        db.flush()
+    db.execute(update(Evidence).where(Evidence.check_result_id == chk.id, Evidence.discarded_at.is_(None))
+               .values(discarded_at=now, discarded_by_id=user.id, discard_reason=reason))
+    chk.status = CheckStatus.PENDING
+    chk.ai_status = chk.confidence = chk.reviewer_id = None
+    chk.observed_value = chk.reason = chk.reviewer_comment = chk.corrective_action = ""
+    db.commit()
+    db.refresh(chk)          # reload the list of captures that count (now empty)
     return chk

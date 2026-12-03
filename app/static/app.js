@@ -32,6 +32,17 @@ function log(msg) {
   $("#log").prepend(li);
   while ($("#log").children.length > 60) $("#log").lastChild.remove();
 }
+// "Hold it steady – photo in 3… 2… 1…" after a Capture tap (the agent / local capture waits this long)
+function countdown(seconds, text) {
+  clearInterval(countdown._t);
+  let left = Math.round(seconds);
+  const tick = () => {
+    if (left <= 0) { clearInterval(countdown._t); flash("Capturing…", "info", 3000); return; }
+    flash(`${text} ${left}…`, "info", 1500); left -= 1;
+  };
+  tick(); countdown._t = setInterval(tick, 1000);
+  return new Promise((r) => setTimeout(r, Math.round(seconds) * 1000));
+}
 function flash(text, kind = "info", ms = 4000) {
   const f = $("#flash"); f.textContent = text; f.className = `flash ${kind}`; f.hidden = false;
   clearTimeout(flash._t); flash._t = setTimeout(() => (f.hidden = true), ms);
@@ -102,6 +113,7 @@ async function goHome() {
   $("#vendor-home").hidden = !isVendor();
   $("#qc-filters").hidden = isVendor();
   $("#insp-list-title").textContent = isVendor() ? "My inspections" : "Inspections";
+  $("#srm-card").hidden = !(S.role === "qc" || S.role === "admin");
   if (isVendor()) await renderPOs();
   await renderInspections();
 }
@@ -147,24 +159,33 @@ async function openInspection(id) {
   show("view-insp");
   $("#log").replaceChildren();
   $("#checklist").replaceChildren();   // don't carry expanded rows over from another inspection / role
-  S.readings = {}; S.drafts = {}; S.current = null;
+  S.readings = {}; S.drafts = {}; S.current = null; S.refs = null;
   await refresh(id);
+  await loadRefs();
   const live = S.insp.status === "in_progress";
   $("#vendor-controls").hidden = !live || !(isVendor() || S.role === "qc");
   $("#btn-camera").hidden = !isVendor();
   $("#ref-upload").hidden = !(S.role === "qc" || S.role === "admin");
   if (live) await connectVideo();
   else { S.mode = "closed"; $("#mode-chip").textContent = "Inspection closed"; $("#video-placeholder").textContent = "Inspection closed – see checklist and report"; }
-  S.poll = setInterval(() => refresh().catch(() => {}), 5000);
+  S.poll = setInterval(() => {
+    refresh().catch(() => {});
+    if (JSON.stringify(S.refs || {}).includes('"features_status":"pending"')) loadRefs();   // AI still reading the sample
+  }, 5000);
 }
 function leaveInspection() {
   clearInterval(S.poll); S.poll = null;
   if (S.room) { S.room.disconnect(); S.room = null; }
   if (S.stream) { S.stream.getTracks().forEach((t) => t.stop()); S.stream = null; }
   const v = $("#cam"); if (v) v.srcObject = null;
-  $("#banner").hidden = true; $("#readings-form").hidden = true; $("#flash").hidden = true;
+  $("#banner").hidden = true; $("#readings-form").hidden = true; $("#flash").hidden = true; $("#zoom-row").hidden = true;
   $("#video-placeholder").hidden = false; $("#video-placeholder").textContent = "Camera off";
   S.insp = null; S.mode = null;
+}
+async function loadRefs() {
+  // What QC matches each check against: PP sample, SRM tag / TF artwork, sealer ... + this size's tag values
+  if (isVendor() || !S.insp) return;
+  try { S.refs = await api(`/inspections/${S.insp.id}/references`); renderInspection(); } catch { S.refs = null; }
 }
 async function refresh(id) {
   S.insp = await api(`/inspections/${id || S.insp.id}`);
@@ -208,15 +229,21 @@ function renderCheck(c, isOpen) {
   li.append(el("div", { class: "check-top" },
     el("span", { class: "check-no" }, c.check_no),
     el("span", { class: "check-title" }, c.title, c.critical ? el("span", { class: "crit" }, "  CRITICAL") : null),
-    el("span", { class: `chip ${c.status}` }, STATUS_LABEL[c.status] || c.status)));
+    el("span", { class: `chip ${c.status}` }, STATUS_LABEL[c.status] || c.status,
+      c.ai_suggestion && c.status === "manual_review" ? ` · AI: ${STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion}` : "")));
   const d = el("div", { class: "check-detail" },
     el("div", {}, el("b", {}, "Show: "), c.instruction),
     c.expected_value ? el("div", {}, el("b", {}, "Expected: "), c.expected_value) : null,
     c.observed_value ? el("div", {}, el("b", {}, "Observed: "), c.observed_value) : null,
     c.reason ? el("div", {}, el("b", {}, "Reason: "), c.reason) : null,
-    c.confidence !== null && c.confidence !== undefined ? el("div", {}, el("b", {}, "Confidence: "), `${Math.round(c.confidence * 100)}%`) : null,
+    // the AI's own verdict + how sure it is of THAT verdict (92% on "Fail" = 92% sure it is not OK)
+    c.ai_suggestion && c.status === "manual_review"
+      ? el("div", {}, el("b", {}, "AI suggests: "), el("span", { class: `chip ${c.ai_suggestion}` }, STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion),
+          c.confidence != null ? ` ${Math.round(c.confidence * 100)}% sure – QC to confirm` : " – QC to confirm")
+      : c.confidence !== null && c.confidence !== undefined ? el("div", {}, el("b", {}, "Confidence: "), `${Math.round(c.confidence * 100)}%`) : null,
     el("div", {}, el("b", {}, "Evidence: "), `${c.evidence_count} frame(s)`),
     (c.evidence_ids || []).length ? evidenceStrip(c.evidence_ids) : null,
+    refBox(c.check_no),
     c.ai_status && c.ai_status !== c.status ? el("div", {}, el("b", {}, "System result: "), STATUS_LABEL[c.ai_status]) : null,
     c.reviewer_comment ? el("div", {}, el("b", {}, "QC comment: "), c.reviewer_comment) : null,
     c.corrective_action ? el("div", {}, el("b", {}, "Corrective action: "), c.corrective_action) : null);
@@ -234,7 +261,19 @@ function renderCheck(c, isOpen) {
       } catch (e) { toast(e.message); }
     } }, label);
     comment.addEventListener("click", (ev) => ev.stopPropagation());
-    d.append(el("div", { class: "review-row" }, comment, btn("pass", "pass", "Pass"), btn("fail", "fail", "Fail"), btn("manual_review", "review", "Review")));
+    // Reset: the photo was wrong / unclear - back to Pending so the vendor captures again (old photos kept for audit)
+    const reset = S.insp.status === "in_progress" ? el("button", { class: "ghost", title: "Vendor captures this check again", onclick: async (ev) => {
+      ev.stopPropagation();
+      if (!confirm(`Reset check ${c.check_no}? Its result is cleared and the vendor captures it again. The old photo stays in the audit trail.`)) return;
+      try {
+        await api(`/inspections/${S.insp.id}/checks/${c.check_no}/reset`, { method: "POST", json: { reason: comment.value } });
+        log(`QC reset check ${c.check_no} - vendor to capture again`);
+        delete S.drafts[c.check_no];
+        if (S.mode === "live") sendMsg({ type: "goto", check_no: c.check_no });   // agent asks the vendor right away
+        await refresh();
+      } catch (e) { toast(e.message); }
+    } }, "Reset") : null;
+    d.append(el("div", { class: "review-row" }, comment, btn("pass", "pass", "Pass"), btn("fail", "fail", "Fail"), btn("manual_review", "review", "Review"), reset));
   }
   li.append(d);
   li.addEventListener("click", () => {
@@ -263,6 +302,74 @@ function evidenceStrip(ids) {
   }
   return box;
 }
+const KIND_LABEL = { pps: "PP sample", sealer: "Sealer", main_label: "Main label", size_label: "Size label",
+  packing: "Inner pack", barcode_tag: "Barcode tag (SRM)", taffeta: "TF label (SRM)" };
+const TAG_ROWS = [["size", "Size"], ["inch_size", "Inch size"], ["color", "Color"], ["ean", "EAN"], ["article", "Article"],
+  ["design_no", "Design no"], ["style", "Style"], ["season", "Season"], ["mrp", "MRP"], ["product", "Product (MC)"],
+  ["mc_name", "MC name"], ["mc_code", "MC code"]];
+function refBox(no) {
+  // QC only: the approved images and the PO's tag values for this check, to match the vendor's photo against
+  if (isVendor() || !S.refs) return null;
+  const refs = S.refs.checks[String(no)] || [];
+  const tag = S.refs.tag_checks.includes(no) ? S.refs.tag : null;
+  if (!refs.length && !tag) return null;
+  const box = el("div", { class: "ref-box" }, el("b", {}, "Match against: "));
+  if (tag) {
+    box.append(el("table", { class: "tag-table" }, TAG_ROWS.filter(([k]) => tag[k]).map(([k, label]) =>
+      el("tr", {}, el("td", {}, label), el("td", {}, el("b", {}, k === "mrp" ? `₹ ${tag[k]}` : tag[k]))))));
+  }
+  if (refs.length) {
+    const strip = el("div", { class: "evidence-strip" });
+    for (const r of refs) {
+      const img = el("img", { alt: KIND_LABEL[r.kind] || r.kind, title: `${KIND_LABEL[r.kind] || r.kind} – click to open full size` });
+      img.addEventListener("click", (ev) => { ev.stopPropagation(); if (img.src) window.open(img.src, "_blank"); });
+      strip.append(el("span", { class: "ref-item" }, img,
+        el("span", { class: "ref-cap" }, `${KIND_LABEL[r.kind] || r.kind}${r.size ? ` · ${r.size}` : ""}`)));
+      const key = `ref${r.id}`;
+      let p = thumbCache.get(key);
+      if (!p) {
+        p = api(`/pos/${S.insp.po_id}/references/${r.id}/file`).then((x) => x.blob()).then((b) => URL.createObjectURL(b));
+        p.catch(() => thumbCache.delete(key));
+        thumbCache.set(key, p);
+      }
+      p.then((url) => { img.src = url; }).catch(() => img.replaceWith(el("span", {}, "(image unavailable)")));
+    }
+    box.append(strip);
+    // Features the AI read from the sample photo - the check compares the vendor's capture with each one
+    for (const r of refs.filter((x) => x.features_status !== "")) {
+      const feats = Object.entries(r.features || {});
+      if (feats.length) {
+        box.append(el("div", { class: "small muted" }, `${KIND_LABEL[r.kind] || r.kind} features (read by AI from the photo):`),
+          el("table", { class: "tag-table" }, feats.map(([k, v]) =>
+            el("tr", {}, el("td", {}, k.replaceAll("_", " ").toLowerCase().replace(/^\w/, (s) => s.toUpperCase())), el("td", {}, el("b", {}, v))))));
+      } else if (r.features_status === "pending") {
+        box.append(el("div", { class: "small muted" }, "Reading the sample's features…"));
+      } else if (r.features_status !== "done" && isReviewer()) {
+        box.append(el("button", { class: "ghost small", onclick: async (ev) => {
+          ev.stopPropagation();
+          try { await api(`/pos/${S.insp.po_id}/references/${r.id}/features`, { method: "POST" }); toast("Reading the sample's features…"); setTimeout(loadRefs, 20000); }
+          catch (e) { toast(e.message); }
+        } }, r.features_status === "no_ai" ? "AI off – read features later" : "Read sample features"));
+      }
+    }
+  }
+  return box;
+}
+$("#srm-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const fd = new FormData(ev.target);
+  for (const [k, v] of [...fd.entries()]) if (v instanceof File && !v.size) fd.delete(k);   // send only chosen files
+  const out = $("#srm-result"); out.textContent = "Loading…";
+  try {
+    const r = await api("/pos/srm-files", { method: "POST", body: fd });
+    const kinds = {};
+    for (const x of r.references) kinds[x.kind] = (kinds[x.kind] || 0) + 1;
+    out.textContent = `PO ${r.po.po_number} ${r.created ? "created" : "updated"} – sizes ${r.po.sizes.join(", ")}. `
+      + (Object.keys(kinds).length ? "Stored: " + Object.entries(kinds).map(([k, n]) => `${KIND_LABEL[k] || k} ×${n}`).join(", ") + ". " : "")
+      + (r.skipped_pages.length ? `Skipped (size not on PO): ${r.skipped_pages.join(", ")}.` : "");
+    ev.target.reset();
+  } catch (e) { out.textContent = ""; toast(e.message, 6000); }
+});
 const firstPending = () => (S.insp.checks.find((c) => c.status === "pending") || {}).check_no ?? null;
 const checkByNo = (no) => S.insp.checks.find((c) => c.check_no === no);
 
@@ -270,7 +377,9 @@ function setBanner(no, title, text) {
   $("#banner").hidden = no === null;
   $("#banner-no").textContent = no ?? "";
   $("#banner-title").textContent = title || "";
-  $("#banner-text").textContent = text || "";
+  // Close-up checks: a phone cannot focus nearer than ~10-15 cm - closer makes it blurrier, not bigger
+  const tip = isVendor() && /close up/i.test(text || "") ? "  Hold it about 15 cm away – use Zoom or tap the video to focus." : "";
+  $("#banner-text").textContent = (text || "") + tip;
 }
 function renderReadings(no, fields) {
   const form = $("#readings-form");
@@ -337,7 +446,11 @@ async function startLive(tok) {
       const m = JSON.parse(new TextDecoder().decode(payload));
       // only the server agent may announce instructions / results; only the vendor asks for help
       const from = participant?.identity || "";
-      if (m.type === "help" ? !from.startsWith("vendor-") : !from.startsWith("qc-agent-")) return;
+      // The agent joins hidden, so the browser does not know it as a participant: its messages arrive with no
+      // sender (phone test 2026-12-03: every instruction / countdown / result was dropped). Only the server issues
+      // a hidden token; vendor and QC always have an identity - so "no sender" means the agent.
+      const fromAgent = !participant || from.startsWith("qc-agent-");
+      if (m.type === "help" ? !from.startsWith("vendor-") : !fromAgent) return;
       onAgentMessage(m, participant);
     } catch {}
   });
@@ -350,7 +463,10 @@ async function startLive(tok) {
     }
   });
   room.on(LK.RoomEvent.LocalTrackPublished, (pub) => {
-    if (pub.track && pub.track.kind === "video") { pub.track.attach($("#cam")); $("#video-placeholder").hidden = true; }
+    if (pub.track && pub.track.kind === "video") {
+      pub.track.attach($("#cam")); $("#video-placeholder").hidden = true;
+      setupCameraControls();
+    }
   });
   room.on(LK.RoomEvent.ParticipantConnected, (p) => log(`${p.name || p.identity} joined the call`));
   room.on(LK.RoomEvent.ParticipantDisconnected, (p) => log(`${p.name || p.identity} left the call`));
@@ -398,6 +514,7 @@ function onAgentMessage(m, participant) {
       for (const li of document.querySelectorAll(".check")) li.classList.toggle("current", +li.dataset.no === m.check_no);
       log(`Check ${m.check_no}: ${m.title}`);
       break;
+    case "countdown": if (isVendor()) refocus(); countdown(m.seconds, "Hold it steady – photo in"); break;
     case "waiting_for_input": flash("Enter the reading below, then keep it on camera", "info", 6000); break;
     case "reshow": flash(`Show again: ${m.reason}`, "warn", 5000); log(`Reshow check ${m.check_no}: ${m.reason}`); break;
     case "result":
@@ -416,6 +533,67 @@ function onAgentMessage(m, participant) {
     case "help": if (!isVendor()) { toast(`Vendor asks for help on check ${m.check_no ?? "-"}`, 8000); log(`Vendor asked for help (check ${m.check_no ?? "-"})`); } break;
   }
 }
+
+/* ---------- camera focus + zoom ----------
+   Android Chrome: continuous autofocus, a refocus during the photo countdown, tap the video to focus there, zoom.
+   iPhone Safari autofocuses by itself and lets pages change only the zoom (newer iOS). Every control is shown
+   only when the phone supports it. Close labels / barcodes: a phone camera cannot focus nearer than ~10-15 cm,
+   so hold the item about 15 cm away and zoom in (the zoomed video is also what the AI agent receives). */
+function camTrack() {
+  if (S.mode === "live" && S.room) {
+    return S.room.localParticipant.getTrackPublication(window.LivekitClient.Track.Source.Camera)?.track?.mediaStreamTrack || null;
+  }
+  return S.stream?.getVideoTracks()[0] || null;
+}
+async function applyCam(adv) {
+  const t = camTrack();
+  if (!t) return false;
+  try { await t.applyConstraints({ advanced: [adv] }); return true; } catch { return false; }
+}
+async function setupCameraControls() {
+  const t = camTrack();
+  let c = {};
+  try { c = t?.getCapabilities?.() || {}; } catch { c = {}; }
+  S.camCaps = c;
+  const modes = c.focusMode || [];
+  if (modes.includes("continuous")) await applyCam({ focusMode: "continuous" });   // keep following the item
+  const row = $("#zoom-row"), z = $("#zoom");
+  if (isVendor() && c.zoom && c.zoom.max > c.zoom.min) {
+    z.min = c.zoom.min; z.max = Math.min(c.zoom.max, c.zoom.min * 8); z.step = c.zoom.step || 0.1;
+    z.value = t.getSettings?.().zoom ?? c.zoom.min;
+    $("#zoom-val").textContent = `${(+z.value).toFixed(1)}×`;
+    row.hidden = false;
+  } else row.hidden = true;
+}
+async function refocus() {
+  // Just before a photo: focus once more on what is in front of the camera now, then keep following it.
+  const modes = S.camCaps?.focusMode || [];
+  if (!modes.includes("single-shot")) return;
+  await applyCam({ focusMode: "single-shot" });
+  if (modes.includes("continuous")) setTimeout(() => applyCam({ focusMode: "continuous" }), 1500);
+}
+$("#zoom").addEventListener("input", (e) => {
+  $("#zoom-val").textContent = `${(+e.target.value).toFixed(1)}×`;
+  applyCam({ zoom: +e.target.value });
+});
+$("#cam").addEventListener("click", async (e) => {
+  // Tap on the video: focus on that spot (barcode, label) where the phone supports it.
+  if (!isVendor() || !camTrack()) return;
+  const v = e.currentTarget, r = v.getBoundingClientRect();
+  if (!v.videoWidth) return;
+  const scale = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);   // object-fit: contain
+  const w = v.videoWidth * scale, h = v.videoHeight * scale;
+  const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;
+  const ring = $("#focus-ring");
+  ring.style.left = `${e.clientX - r.left}px`; ring.style.top = `${e.clientY - r.top}px`; ring.hidden = false;
+  clearTimeout(ring._t); ring._t = setTimeout(() => (ring.hidden = true), 900);
+  const modes = S.camCaps?.focusMode || [];
+  const ok = navigator.mediaDevices.getSupportedConstraints?.().pointsOfInterest
+    && await applyCam({ pointsOfInterest: [{ x, y }], ...(modes.includes("single-shot") ? { focusMode: "single-shot" } : {}) });
+  if (!ok) { await refocus(); if (!S.focusTipShown) { S.focusTipShown = true; toast("This phone focuses by itself – hold the item ~15 cm away and use Zoom"); } }
+  else if (modes.includes("continuous")) setTimeout(() => applyCam({ focusMode: "continuous" }), 1500);
+});
 
 async function startLocal() {
   S.mode = "local";
@@ -438,6 +616,7 @@ async function openLocalCamera() {
     S.stream = await navigator.mediaDevices.getUserMedia(video({ exact: S.facing }))
       .catch(() => navigator.mediaDevices.getUserMedia(video({ ideal: S.facing })));
     $("#cam").srcObject = S.stream; $("#video-placeholder").hidden = true;
+    await setupCameraControls();
   } catch (e) { toast(`Camera: ${e.message}`); $("#video-placeholder").textContent = "Camera blocked – allow camera access"; }
 }
 function selectCheck(no) {
@@ -455,6 +634,9 @@ async function captureLocal() {
   if (c.input_fields.length && !S.readings[no]) return toast("Enter the reading first");
   const v = $("#cam");
   if (!v.videoWidth) return toast("Camera not ready");
+  $("#btn-capture").disabled = true;
+  refocus();
+  await countdown(S.captureDelay ?? 3, "Hold it steady – photo in");   // same pause as the live agent
   const canvas = document.createElement("canvas");
   canvas.width = v.videoWidth; canvas.height = v.videoHeight;
   canvas.getContext("2d").drawImage(v, 0, 0);
@@ -479,7 +661,7 @@ async function captureLocal() {
 
 /* ---------------- buttons ---------------- */
 $("#btn-capture").onclick = () => {
-  if (S.mode === "live") { sendMsg({ type: "capture" }); flash("Capturing…", "info", 2000); }
+  if (S.mode === "live") { sendMsg({ type: "capture" }); flash("Capture asked…", "info", 2000); }
   else captureLocal();
 };
 $("#btn-skip").onclick = () => {
@@ -499,6 +681,7 @@ $("#btn-camera").onclick = async () => {
       const pub = S.room.localParticipant.getTrackPublication(window.LivekitClient.Track.Source.Camera);
       if (pub?.track) await pub.track.restartTrack(opts);
       else await S.room.localParticipant.setCameraEnabled(true, opts);
+      await setupCameraControls();   // the other camera has its own focus / zoom range
     } else if (S.mode === "local") await openLocalCamera();
     toast(S.facing === "user" ? "Front camera" : "Back camera");
   } catch (e) { toast(`Could not switch camera: ${e.message}`); }
@@ -535,6 +718,7 @@ $("#ref-form").addEventListener("submit", async (ev) => {
   try {
     await api(`/pos/${S.insp.po_id}/references`, { method: "POST", body: fd });
     toast("Reference uploaded"); ev.target.reset();
+    await loadRefs();
   } catch (e) { toast(e.message); }
 });
 

@@ -60,7 +60,9 @@ def _check_size_chart(chart: object) -> object:
     return chart
 
 
-_CODE_FIELDS = ("article_number", "barcode_number", "taffeta_number")
+_CODE_FIELDS = ("article_number", "barcode_number", "taffeta_number",
+                "inch_size", "mrp", "season", "design_no", "style", "product", "order_qty",
+                "mc_code", "mc_name")   # po_data.TAG_FIELDS
 
 
 def _check_size_codes(codes: object) -> object:
@@ -232,6 +234,14 @@ class ReferenceOut(ORM):
     size: str | None
     note: str
     uploaded_at: datetime
+    features: dict = {}      # sample photo features read by the AI: {"status", "items": {...}}
+
+
+class SrmImportOut(BaseModel):
+    po: POOut
+    created: bool                       # a new PO was made from the PO TXT
+    references: list[ReferenceOut]      # tag / taffeta pages and PP photo stored as references
+    skipped_pages: list[str] = []       # PDF pages whose size could not be found on the PO
 
 
 class InspectionCreate(BaseModel):
@@ -265,6 +275,9 @@ class CheckOut(ORM):
     evidence_ids: list[int] = []
     documents: list[DocumentOut] = []   # supporting documents (BRD 4D)
     ai_rca: dict | None = None          # AI root cause + suggestion of the latest capture (if it failed)
+    # what the system / AI itself says about the latest capture (pass / fail) when QC must confirm it; `confidence`
+    # is how sure it is of THAT verdict - 92% on a suggested Fail means "92% sure it is NOT ok" (phone test 2026-12-03)
+    ai_suggestion: str | None = None
     status: str
     ai_status: str | None
     confidence: float | None
@@ -300,6 +313,10 @@ class ReviewIn(BaseModel):
     status: Literal["pass", "fail", "manual_review"]
     comment: str = ""
     corrective_action: str = ""
+
+
+class ResetIn(BaseModel):
+    reason: str = Field("", max_length=500)
 
 
 class DecisionIn(BaseModel):

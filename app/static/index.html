@@ -44,6 +44,22 @@
       <h2>Start a new inspection</h2>
       <div id="po-list" class="grid"></div>
     </div>
+    <div class="card" id="srm-card" hidden>
+      <strong>Load PO from SRM files</strong>
+      <div class="small muted">From the SRM portal: the PO TXT (Download PO), the Barcode PDF, the TF PDF and the
+        PP sample photo. The system reads every size's EAN, inch size, MRP, season, design and style from the PO,
+        matches the tag on camera field by field, and shows QC the tag, TF and PP images next to each check.</div>
+      <form id="srm-form" class="srm-form">
+        <label>PO TXT <input type="file" name="po_txt" accept=".txt,text/plain"></label>
+        <label>Barcode PDF <input type="file" name="barcode_pdf" accept="application/pdf,.pdf"></label>
+        <label>TF PDF <input type="file" name="tf_pdf" accept="application/pdf,.pdf"></label>
+        <label>PP sample photo <input type="file" name="pp_photo" accept="image/jpeg,image/png"></label>
+        <input name="po_number" placeholder="PO number (only if no PO TXT)">
+        <input name="vendor_code" placeholder="Vendor code (new PO only)">
+        <button class="primary" type="submit">Load</button>
+      </form>
+      <div id="srm-result" class="small"></div>
+    </div>
     <h2 id="insp-list-title">Inspections</h2>
     <div class="filters" id="qc-filters" hidden>
       <select id="status-filter">
@@ -70,17 +86,24 @@
     <div class="insp-body">
       <div class="left">
         <div class="stage"><!-- video + buttons stay pinned while the checklist scrolls -->
+        <!-- instruction above the video, not on it: on a phone it covered the camera (phone test 2026-12-03) -->
+        <div id="banner" class="banner" hidden>
+          <div class="banner-no" id="banner-no"></div>
+          <div>
+            <div class="banner-title" id="banner-title"></div>
+            <div class="banner-text" id="banner-text"></div>
+          </div>
+        </div>
         <div class="video-wrap">
           <video id="cam" autoplay playsinline muted></video>
           <div id="video-placeholder" class="video-placeholder">Camera off</div>
-          <div id="banner" class="banner" hidden>
-            <div class="banner-no" id="banner-no"></div>
-            <div>
-              <div class="banner-title" id="banner-title"></div>
-              <div class="banner-text" id="banner-text"></div>
-            </div>
-          </div>
           <div id="flash" class="flash" hidden></div>
+          <div id="focus-ring" class="focus-ring" hidden></div>
+        </div>
+        <div class="zoom-row" id="zoom-row" hidden>
+          <span class="small muted">Zoom</span>
+          <input type="range" id="zoom" min="1" max="1" step="0.1" value="1" aria-label="Camera zoom">
+          <span class="small" id="zoom-val">1×</span>
         </div>
 
         <div class="controls" id="vendor-controls">
@@ -116,7 +139,7 @@
           <strong>Upload approved reference</strong>
           <form id="ref-form" class="row-form">
             <select name="kind">
-              <option value="pps">PPS (color)</option>
+              <option value="pps">PP sample / PPS (color)</option>
               <option value="sealer">Sealer sample</option>
               <option value="main_label">Main label</option>
               <option value="packing">Inner pack</option>

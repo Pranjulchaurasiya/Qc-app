@@ -8,13 +8,14 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user, get_po_for, require
 from app.core.database import get_db
 from app.models import AsnShipment, Inspection, PoSupplier, PurchaseOrder, ReferenceAsset, Role, User
-from app.schemas import AsnIn, POCreate, POOut, POUpdate, PoSupplierIn, PoSupplierOut, ReferenceOut
-from app.services import storage, uploads
+from app.schemas import AsnIn, POCreate, POOut, POUpdate, PoSupplierIn, PoSupplierOut, ReferenceOut, SrmImportOut
+from app.services import jobs, sample_features, srm_files, storage, uploads
 
 router = APIRouter(prefix="/api/pos", tags=["purchase orders"])
 
 # Reference kinds the checks look for (checklist.reference_kind). Anything else would be stored but never used.
-REFERENCE_KINDS = ("pps", "sealer", "main_label", "size_label", "packing")
+# barcode_tag / taffeta: the SRM tag artwork, shown to QC next to checks 2, 5 and 6.
+REFERENCE_KINDS = ("pps", "sealer", "main_label", "size_label", "packing", "barcode_tag", "taffeta")
 
 
 @router.get("", response_model=list[POOut])
@@ -34,6 +35,106 @@ def create_po(body: POCreate, db: Session = Depends(get_db), _: User = Depends(r
     db.add(po)
     db.commit()
     return po
+
+
+@router.post("/srm-files", response_model=SrmImportOut)
+def import_srm_files(
+    po_txt: UploadFile | None = File(None, description="SRM 'Download PO' TXT: one line per size"),
+    barcode_pdf: UploadFile | None = File(None, description="SRM barcode / price tag PDF, one page per size"),
+    tf_pdf: UploadFile | None = File(None, description="SRM taffeta (TF) PDF, one page per size"),
+    pp_photo: UploadFile | None = File(None, description="Approved PP sample photo (JPEG / PNG)"),
+    po_number: str = Form("", description="Needed only when no PO TXT is sent"),
+    vendor_code: str = Form("", description="Needed only when the PO is new"),
+    mc: str = Form(""),
+    db: Session = Depends(get_db),
+    user: User = Depends(require(Role.QC, Role.ADMIN)),
+):
+    """Option A of 'prepare the PO from SRM' (2026-12-03): the files the SRM portal gives for a PO.
+    The PO TXT creates / updates the PO with every size's expected tag values (EAN, inch size, MRP, season,
+    design, style); the tag and TF PDFs become per-size reference images and the PP photo the PPS reference,
+    so QC sees what each check is matched against. PO data from the TXT: admin only; QC may add the files."""
+    created, po, has_txt = False, None, po_txt is not None and bool(po_txt.filename)
+    if has_txt:
+        if user.role != Role.ADMIN:
+            raise HTTPException(403, "Only admin loads PO data - QC can add the tag / TF PDFs and PP photo")
+        raw = po_txt.file.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise HTTPException(413, "PO file is larger than 1 MB")
+        fields = srm_files.po_fields(srm_files.parse_po_txt(raw.decode("utf-8", errors="replace")))
+        po = db.scalar(select(PurchaseOrder).where(PurchaseOrder.po_number == fields["po_number"]))
+        if po is None:
+            if not vendor_code.strip():
+                raise HTTPException(422, "New PO: give the vendor code (it is not in the PO file)")
+            po = PurchaseOrder(vendor_code=vendor_code.strip(), **(fields | ({"mc": mc.strip()} if mc.strip() else {})))
+            db.add(po)
+            created = True
+        else:
+            _update_from_srm(db, po, fields, vendor_code.strip(), mc.strip())
+        db.flush()
+    else:
+        po = db.scalar(select(PurchaseOrder).where(PurchaseOrder.po_number == po_number.strip()))
+        if po is None:
+            raise HTTPException(404, "PO not found - send the PO TXT first")
+        get_po_for(db, po.id, user)
+
+    refs, skipped = [], []
+    for upload, kind in ((barcode_pdf, "barcode_tag"), (tf_pdf, "taffeta")):
+        if upload is None or not upload.filename:
+            continue
+        data, ext, _ = uploads.read_document(upload)
+        if ext != ".pdf":
+            raise HTTPException(415, f"{kind}: send the PDF from SRM")
+        pages = srm_files.pdf_pages(data)
+        _replace_references(db, po, kind)
+        for no, (png, text) in enumerate(pages, 1):
+            size = srm_files.size_of_page(text, po.sizes, po.size_codes or {})
+            if size is None and len(pages) > 1:
+                skipped.append(f"{kind} page {no}")
+                continue
+            path = storage.save_file(png, f"references/{po.po_number}", ".png")
+            refs.append(ReferenceAsset(po_id=po.id, kind=kind, color_name=po.color_name, size=size,
+                                       note=f"SRM {upload.filename} page {no}", file_path=path))
+    if pp_photo is not None and pp_photo.filename:
+        data, ext = uploads.read_image(pp_photo)
+        path = storage.save_file(data, f"references/{po.po_number}", ext)
+        refs.append(ReferenceAsset(po_id=po.id, kind="pps", color_name=po.color_name, size=None,
+                                   note=f"PP sample {pp_photo.filename}", file_path=path))
+    if not has_txt and not refs and not skipped:
+        raise HTTPException(422, "No files sent")
+    db.add_all(refs)
+    db.flush()
+    queued = [sample_features.queue(db, r) for r in refs]   # PP photo: read its features in the background
+    db.commit()
+    jobs.kick(db, *queued)
+    db.refresh(po)
+    return SrmImportOut(po=POOut.model_validate(po), created=created,
+                        references=[ReferenceOut.model_validate(r) for r in refs], skipped_pages=skipped)
+
+
+def _update_from_srm(db: Session, po: PurchaseOrder, fields: dict, vendor_code: str, mc: str) -> None:
+    """Re-loading the PO file: SRM is the source, but sizes / color that inspections use are kept."""
+    used = {i.size for i in db.scalars(select(Inspection).where(Inspection.po_id == po.id)).all()}
+    if used and fields["color_name"].casefold() != po.color_name.casefold():
+        raise HTTPException(409, "PO file has another color than this PO, which already has inspections")
+    if used and vendor_code and vendor_code != po.vendor_code:
+        raise HTTPException(409, "Cannot change the vendor: this PO already has inspections")
+    missing = sorted(used - set(fields["sizes"]))
+    if missing:
+        raise HTTPException(409, f"PO file has no line for sizes that have inspections: {missing}")
+    for key, value in fields.items():
+        if key != "po_number":
+            setattr(po, key, value)
+    if vendor_code:
+        po.vendor_code = vendor_code
+    if mc:
+        po.mc = mc
+
+
+def _replace_references(db: Session, po: PurchaseOrder, kind: str) -> None:
+    """A new SRM file replaces the earlier one of the same kind (rows only - the files stay for the audit trail)."""
+    for old in [r for r in po.references if r.kind == kind]:
+        db.delete(old)
+    db.flush()
 
 
 @router.get("/{po_id}", response_model=POOut)
@@ -141,7 +242,9 @@ def upload_reference(
     ref = ReferenceAsset(po_id=po.id, kind=kind, color_name=(color_name or "").strip() or None,
                          size=(size or "").strip() or None, note=note, file_path=path)
     db.add(ref)
+    job = sample_features.queue(db, ref)   # PPS / sealer photo: read its features in the background
     db.commit()
+    jobs.kick(db, job)
     return ref
 
 
@@ -163,6 +266,19 @@ def reference_file(po_id: int, ref_id: int, db: Session = Depends(get_db), user:
         raise HTTPException(404, "Reference file missing from storage")
     media = "image/png" if ref.file_path.endswith(".png") else "image/jpeg"
     return Response(data, media_type=media, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.post("/{po_id}/references/{ref_id}/features", response_model=ReferenceOut, status_code=202)
+def read_reference_features(po_id: int, ref_id: int, db: Session = Depends(get_db),
+                            user: User = Depends(require(Role.QC, Role.ADMIN))):
+    """Read the sample photo's features again (e.g. after the AI was switched on, or for an older photo)."""
+    ref = _reference_for(db, po_id, ref_id, user)
+    job = sample_features.queue(db, ref)
+    if job is None:
+        raise HTTPException(422, "Features are read only from PP sample / sealer photos")
+    db.commit()
+    jobs.kick(db, job)
+    return ref
 
 
 @router.delete("/{po_id}/references/{ref_id}", status_code=204)

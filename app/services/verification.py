@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.checklist import BY_NO, CheckDef, Method, input_fields
 from app.core.config import settings
 from app.models import CheckStatus, Inspection, NominatedVendor, ReferenceAsset
-from app.services import barcode, imaging, po_data, storage
+from app.services import barcode, imaging, po_data, sample_features, storage
 from app.services.ai_vision import AIResult, VisionTask, get_provider
 from app.services.decision import from_ai
 
@@ -22,6 +22,9 @@ class CheckInputs:
     measured: dict = field(default_factory=dict)         # {"weight_g": 212} / {"gsm": 180} / {"inner_pack_pcs": 5}
     supplier_code: str | None = None                     # for nominated-vendor checks
     batch_no: str | None = None                          # supplier batch for checks 18-20
+    # fields already read from the same tag photo by check 2 ({"product": ..., "confidence": ...}), so check 3
+    # does not ask the AI again (one tag photo for checks 2, 3, 6 - 2026-12-03)
+    tag_read: dict | None = None
 
 
 @dataclass
@@ -75,6 +78,41 @@ def _contains(expected: str, observed: str) -> bool:
     return False
 
 
+# Same size, written differently on labels (phone test 2026-12-03: label "MEDIUM", PO "M" was flagged as a fail).
+_SIZE_NAMES = {
+    "XS": ("xs", "xsmall", "extrasmall"),
+    "S": ("s", "small", "sm"),
+    "M": ("m", "medium", "med"),
+    "L": ("l", "large", "lg"),
+    "XL": ("xl", "xlarge", "extralarge"),
+    "2XL": ("2xl", "xxl", "xxlarge", "2xlarge", "2x"),
+    "3XL": ("3xl", "xxxl", "xxxlarge", "3xlarge", "3x"),
+    "4XL": ("4xl", "xxxxl", "4xlarge", "4x"),
+    "5XL": ("5xl", "xxxxxl", "5xlarge", "5x"),
+}
+_SIZE_OF = {alias: size for size, aliases in _SIZE_NAMES.items() for alias in aliases}
+
+
+def _size_matches(expected: str, observed: str) -> bool:
+    """Size on the label = PO size, also when written differently: M = MEDIUM, XXL = 2XL, X-LARGE = XL.
+    Whole words only, as in _contains ("L" never matches "XL"). Other sizes (32, 7-8Y) need the exact text."""
+    want = _SIZE_OF.get("".join(_tokens(expected)))
+    if want is None:
+        return _contains(expected, observed)
+    words, i = _tokens(observed), 0
+    while i < len(words):
+        # longest size name starting here ("X LARGE" is XL, not "X" + L); at most 3 words ("EXTRA LARGE")
+        found = None
+        for n in (1, 2, 3):
+            size = _SIZE_OF.get("".join(words[i:i + n]))
+            if size and i + n <= len(words):
+                found = (n, size)
+        if found and found[1] == want:
+            return True
+        i += found[0] if found else 1
+    return False
+
+
 def _applies(ref: ReferenceAsset, insp: Inspection) -> bool:
     """A reference with no color / size applies to all; one for another color or size never applies."""
     if _norm(ref.color_name) and _norm(ref.color_name) != _norm(insp.color_name):
@@ -100,6 +138,43 @@ def release_connection(db) -> None:
     committed here - with pending changes the connection is simply kept, as before."""
     if isinstance(db, Session) and db.in_transaction() and not (db.new or db.dirty or db.deleted):
         db.commit()
+
+
+def _best_reference(db: Session, insp: Inspection, kind: str) -> ReferenceAsset | None:
+    rows = applicable_references(db, insp, kind)
+    return max(rows, key=lambda r: 2 * bool(_norm(r.color_name)) + bool(_norm(r.size)), default=None)
+
+
+def _sample_features(db: Session, insp: Inspection, kind: str, check_no: int) -> dict[str, str]:
+    """Features of the sample photo this check is compared with (same photo _reference picks, PP for sealer)."""
+    if not isinstance(db, Session):
+        return {}
+    row = _best_reference(db, insp, kind)
+    if row is None and kind == "sealer":
+        row = _best_reference(db, insp, "pps")
+    return sample_features.for_check(row, check_no)
+
+
+_FEATURE_COMPARE = (" The approved sample has these features (read from its photo): {features}. Compare the "
+                    "vendor's garment with EACH of them and add one line per feature to observed_text as "
+                    "'NAME: same', 'NAME: different - what you see' or 'NAME: not visible'.")
+
+
+def _feature_results(text: str, features: dict[str, str]) -> tuple[list[str], list[str]]:
+    """(differences, not visible) from the AI's per-feature lines."""
+    wrong, unseen = [], []
+    for part in re.split(r"[|\n]", text or ""):
+        name, sep, rest = part.partition(":")
+        key = re.sub(r"[^A-Z_]", "", name.strip().upper().replace(" ", "_"))
+        if not sep or key not in features:
+            continue
+        verdict = rest.strip().casefold()
+        if verdict.startswith("different"):
+            seen = rest.strip()[len("different"):].strip(" -:")
+            wrong.append(f"{key.replace('_', ' ').title()}: sample '{features[key]}', vendor '{seen or 'differs'}'")
+        elif verdict.startswith("not visible"):
+            unseen.append(key.replace("_", " ").title())
+    return wrong, unseen
 
 
 def _reference(db: Session, insp: Inspection, kind: str) -> bytes | None:
@@ -165,16 +240,43 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
                 return _manual("PPS reference", "No approved PPS reference uploaded for this PO/color.", quality=q)
             de = imaging.delta_e(frame, ref)
             limit = settings.color_delta_e_max
-            obs = f"Delta-E {de:.2f} (limit {limit})"
+            lab_f, lab_r = imaging.center_lab(frame), imaging.center_lab(ref)
+            hue_de = float(((lab_f[1:] - lab_r[1:]) ** 2).sum() ** 0.5)   # a/b only: shade without brightness
+            obs = f"Delta-E {de:.2f} (limit {limit}; lightness {lab_f[0]:.0f} vs {lab_r[0]:.0f}, shade difference {hue_de:.1f})"
+            measured = {"delta_e": de, "shade_delta": hue_de, **q}
             if de <= limit:
-                return Outcome(CheckStatus.PASS, 0.9, f"Delta-E <= {limit}", obs, "Color within tolerance.", {"delta_e": de, **q})
-            if de > 2 * limit:
-                return Outcome(CheckStatus.FAIL, 0.9, f"Delta-E <= {limit}", obs, "Color clearly differs from PPS.", {"delta_e": de, **q})
-            return Outcome(CheckStatus.MANUAL_REVIEW, 0.5, f"Delta-E <= {limit}", obs,
-                           "Borderline color difference - QC to confirm under standard light.", {"delta_e": de, **q})
+                return Outcome(CheckStatus.PASS, 0.9, f"Delta-E <= {limit}", obs, "Color within tolerance.", measured)
+            # Pixel averages also take in the background, cards and swatches in the reference and the light / exposure
+            # of the phone (phone test 2026-12-03: off-white pant, correct color, Delta-E 15.4 against the SRM sample
+            # photo - almost all brightness, shade difference 1.1). So a high Delta-E never fails on its own: the AI
+            # compares only the garment's color, ignoring background and brightness.
+            color = _sample_features(db, insp, check.reference_kind or "pps", check.no).get("COLOR", "")
+            r = ai.analyze(VisionTask(check.title, (
+                "Compare ONLY the color / shade of the garment in the live frame with the garment in the approved "
+                "reference. Ignore the background, table, cards, notes, fabric swatches, other items and differences in "
+                "brightness, exposure or white balance of the camera. verdict \"pass\" if it is the same shade, \"fail\" "
+                "only if it is clearly a different color or shade, \"unsure\" if the garment is not clearly visible."
+                + (f" The sample's color is: {color}." if color else "")
+                + " Put the garment color you see in observed_text."), frame, ref))
+            measured["ai"] = r.__dict__
+            expected = f"Same shade as PPS{f' ({color})' if color else ''}"
+            seen = f"{r.observed_text}; {obs}" if r.observed_text else obs
+            if r.verdict == "pass":
+                return Outcome(from_ai("pass", r.confidence), r.confidence, expected, seen,
+                               f"Same shade as the sample by eye; the pixel Delta-E {de:.1f} is mostly brightness / "
+                               "background - QC to confirm under standard light.", measured, ai_decided=True)
+            if hue_de > 4 * limit:   # the shade itself is far off (navy vs red), not only brightness
+                return Outcome(CheckStatus.FAIL, 0.9, expected, seen,
+                               f"Color clearly differs from PPS (shade difference {hue_de:.0f}).", measured)
+            if r.verdict == "fail" and de > 2 * limit:
+                return Outcome(from_ai("fail", r.confidence), r.confidence, expected, seen,
+                               f"Color clearly differs from PPS: {r.reason}", measured, ai_decided=True)
+            return Outcome(CheckStatus.MANUAL_REVIEW, 0.5, expected, seen,
+                           (f"AI: {r.reason} " if r.verdict == "fail" else "")
+                           + "Color difference not confirmed - QC to check under standard light.", measured)
 
         case Method.OCR_MATCH:
-            return _ocr_match(db, insp, check, frame, q)
+            return _ocr_match(db, insp, check, frame, q, inp)
 
         case Method.BARCODE_MATCH:
             return _barcode_taffeta(insp, check, frame, inp, q, None if quality.ok else quality.issues)
@@ -183,19 +285,37 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
             ref = None
             if check.method == Method.VISUAL_COMPARE:
                 # No fallback to the sealer: comparing a main label or inner pack with the garment
-                # sealer photo would judge it against the wrong image.
+                # sealer photo would judge it against the wrong image. Garment checks (sealer) may use the
+                # approved PP sample photo from SRM when no sealer photo is uploaded - it is the same garment.
+                features = _sample_features(db, insp, check.reference_kind or "sealer", check.no)
                 ref = _reference(db, insp, check.reference_kind or "sealer")
+                if ref is None and check.reference_kind == "sealer":
+                    ref = _reference(db, insp, "pps")
                 if ref is None:
                     missing = _manual("Approved sealer", f"No '{check.reference_kind}' reference uploaded.", quality=q)
                     return _inner_pack(insp, inp, missing) if check.no == 15 else missing
                 task = (f"Compare the live frame with the approved reference for: {check.title}. "
                         + _VISUAL_POINTS.get(check.no, "Check design, placement, color, size and visible defects."))
+                if features:
+                    task += _FEATURE_COMPARE.format(features="; ".join(f"{k}: {v}" for k, v in features.items()))
             else:
+                features = {}
                 task = "Inspect for creases, shine marks, burns, stains and other visible ironing / finishing defects."
             r = ai.analyze(VisionTask(check.title, task, frame, ref))
             obs = r.observed_text or "; ".join(r.defects)
-            out = Outcome(_ai_status(r), r.confidence, "As per sealer" if ref else "No visible defects",
-                          obs, r.reason, {"ai": r.__dict__, **q}, ai_decided=True)
+            expected = "As per sealer" if ref else "No visible defects"
+            extracted = {"ai": r.__dict__, **q}
+            status, reason = _ai_status(r), r.reason
+            if features:
+                expected = "As per sample: " + "; ".join(f"{k.replace('_', ' ').title()} {v}" for k, v in features.items())
+                wrong, unseen = _feature_results(r.observed_text, features)
+                extracted.update(sample_features=features, features_different=wrong, features_not_visible=unseen)
+                if wrong and r.verdict != "unsure":   # a listed feature clearly differs: never a pass
+                    status = from_ai("fail", r.confidence)
+                    reason = "Differs from the sample: " + "; ".join(wrong) + ". " + (r.reason or "")
+                elif unseen and status == CheckStatus.PASS:
+                    reason = (r.reason or "Matches the sample.") + f" Not visible on the capture: {', '.join(unseen)}."
+            out = Outcome(status, r.confidence, expected, obs, reason.strip(), extracted, ai_decided=True)
             if check.no == 12 and out.status == CheckStatus.PASS:
                 out.reason += " Composition / hand-feel not verifiable on video - QC to confirm if required."
             if check.no == 15:
@@ -232,16 +352,98 @@ READ_ONLY = (" Only read - you are not given the PO values and must not compare 
              " verdict: \"pass\" if it is clearly readable, \"unsure\" if it is not visible or not readable.")
 
 
-def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: dict) -> Outcome:
+# Tag fields the AI reads (name on the tag -> tag_spec key). Field names as printed on the V2 price tag.
+_TAG_READ = {"SIZE": "size", "INCH": "inch_size", "COLOR": "color", "EAN": "ean", "ARTICLE": "article",
+             "DESIGN": "design_no", "STYLE": "style", "SEASON": "season", "MRP": "mrp", "PRODUCT": "product"}
+_TAG_LABEL = {v: k.title() if k not in ("EAN", "MRP") else k for k, v in _TAG_READ.items()}
+_TAG_LABEL.update(inch_size="Inch size", design_no="Design no")
+# Checked on the tag photo when the PO has them; color is required (it is what check 2 is about).
+_TAG_COMPARED = ("color", "size", "inch_size", "mrp", "season", "design_no", "style", "article", "ean")
+
+
+def _number(text: str) -> float | None:
+    m = re.search(r"\d+(?:[.,]\d+)?", (text or "").replace(",", ""))
+    return float(m.group(0)) if m else None
+
+
+def _tag_field_same(key: str, expected: str, observed: str) -> bool:
+    if key == "size":
+        return _size_matches(expected, observed)
+    if key in ("mrp", "inch_size"):
+        a, b = _number(expected), _number(observed)
+        return a is not None and b is not None and abs(a - b) < 0.01
+    if key in ("ean", "article"):
+        return re.sub(r"\D", "", expected).lstrip("0") == re.sub(r"\D", "", observed).lstrip("0") != ""
+    return _contains(expected, observed)
+
+
+def _parse_tag(text: str) -> dict[str, str]:
+    """'SIZE: M | COLOR: WHITE | MRP: 325' -> {"size": "M", "color": "WHITE", "mrp": "325"}; '-' = not read."""
+    out = {}
+    for part in re.split(r"[|\n;]", text or ""):
+        name, sep, value = part.partition(":")
+        key = _TAG_READ.get(re.sub(r"[^A-Z]", "", name.upper()))
+        value = value.strip()
+        if sep and key and value and value not in ("-", "?", "N/A", "n/a"):
+            out[key] = value
+    return out
+
+
+def _tag_match(insp: Inspection, check: CheckDef, frame: bytes, q: dict, spec: dict[str, str]) -> Outcome:
+    """Check 2 with the SRM PO data (2026-12-03): read every field on the price / barcode tag and compare each one
+    with this size's line of the PO - color, size, inch size, MRP, season, design, style, article, EAN."""
+    r = get_provider().analyze(VisionTask(check.title, (
+        "Read the price / barcode tag. Put every field in observed_text exactly as printed, as 'NAME: value' "
+        "separated by ' | ', with these names: " + ", ".join(_TAG_READ) + ". "
+        "EAN is the number under the barcode; MRP only the amount. Write '-' for a field not on the tag or not "
+        "readable." + READ_ONLY), frame))
+    read = _parse_tag(r.observed_text)
+    wanted = [k for k in _TAG_COMPARED if spec.get(k)]
+    expected = " · ".join(f"{_TAG_LABEL[k]} {spec[k]}" for k in wanted)
+    observed = " · ".join(f"{_TAG_LABEL.get(k, k)} {v}" for k, v in read.items())
+    extracted = {"ai": r.__dict__, "tag_read": read, "tag_expected": {k: spec[k] for k in wanted}, **q}
+    if r.verdict == "unsure" and not read or "color" not in read:
+        return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, observed or r.observed_text,
+                       r.reason or "Color name on the tag not readable - show the tag closer.", extracted)
+    wrong = [f"{_TAG_LABEL[k]} on tag '{read[k]}', PO says '{spec[k]}'"
+             for k in wanted if k in read and not _tag_field_same(k, spec[k], read[k])]
+    unread = [_TAG_LABEL[k] for k in wanted if k not in read]
+    extracted["tag_wrong"], extracted["tag_unread"] = wrong, unread
+    if wrong:
+        return Outcome(from_ai("fail", r.confidence), r.confidence, expected, observed,
+                       "Tag differs from PO: " + "; ".join(wrong) + ".", extracted, ai_decided=True)
+    checked = len(wanted) - len(unread)
+    note = f" Not readable on the photo: {', '.join(unread)} - QC to check by eye." if unread else ""
+    return Outcome(from_ai("pass", r.confidence), r.confidence, expected, observed,
+                   f"All {checked} tag fields read match the PO.{note}", extracted, ai_decided=True)
+
+
+def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: dict,
+               inp: CheckInputs | None = None) -> Outcome:
     po = insp.po
+    spec = po_data.tag_spec(po, insp.size)
+    if check.po_field == "color_name" and any(spec.get(k) for k in ("mrp", "season", "inch_size")):
+        return _tag_match(insp, check, frame, q, spec)   # SRM PO data loaded: match the whole tag
     ai = get_provider()
     expected = insp.size if check.po_field == "size" else str(getattr(po, check.po_field or "", ""))
-    label = {"size": "size", "color_name": "color name", "mc": "master carton (MC) details"}.get(check.po_field, check.po_field)
-    r = ai.analyze(VisionTask(check.title, f"Read the {label} exactly as printed. Put it in observed_text." + READ_ONLY, frame))
+    label = {"size": "size", "color_name": "color name", "mc": "PRODUCT line (merchandise category, MC) on the barcode label"}.get(check.po_field, check.po_field)
+    shared = (inp.tag_read or {}) if inp else {}
+    if check.po_field == "mc" and shared.get("product"):   # already read on this tag photo by check 2
+        r = AIResult("pass", float(shared.get("confidence") or 0.0), shared["product"],
+                     "PRODUCT read from the tag photo of check 2.", [])
+    else:
+        r = ai.analyze(VisionTask(check.title, f"Read the {label} exactly as printed. Put it in observed_text." + READ_ONLY,
+                                  frame))
     extracted = {"ai": r.__dict__, **q}
     if r.verdict == "unsure" or not r.observed_text:
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, r.observed_text, r.reason, extracted)
-    if not _contains(expected, r.observed_text):
+    same = _size_matches if check.po_field == "size" else _contains
+    if check.po_field == "mc" and spec.get("mc_name"):
+        # MC on the label: the full name (PRODUCT "LADIES CIGARETTE PANT") or the SRM short name (L_CIG_PANT)
+        names = [expected, spec["mc_name"]]
+        same = lambda _e, seen: any(_contains(n, seen) for n in names if n)   # noqa: E731
+        expected = f"{expected} (MC {spec['mc_name']})"
+    if not same(expected, r.observed_text):
         return Outcome(from_ai("fail", r.confidence), r.confidence, expected, r.observed_text,
                        f"Label reads '{r.observed_text}', PO says '{expected}'.", extracted, ai_decided=True)
     if not check.reference_kind:
@@ -424,9 +626,20 @@ def _nominated_vendor(db: Session, insp: Inspection, check: CheckDef, frame: byt
     lot = po_data.expected_supplier(po, check.vendor_category)
     if lot is not None:
         return _supplier_from_db(check, po, lot, allowed, expected, r, q)
-    # No supplier recorded for this PO yet: fall back to the code / batch the vendor typed.
-    supplier = inp.supplier_code or r.observed_text
+    # No supplier recorded for this PO yet: a code typed by QC (API), else a nominated supplier whose code / name
+    # the AI read on the item. The AI's free text itself is never taken as a supplier code.
+    read = r.observed_text if r.verdict != "unsure" else ""
+    found = next((code for code, name in allowed.items() if code and (_contains(code, read) or _contains(name, read))), None)
+    supplier = inp.supplier_code or (found or "")
     batch = str(inp.batch_no or "").strip()[:64]
+    if not inp.supplier_code and not found:
+        extracted = {"ai": r.__dict__, "supplier": read, "batch_no": batch, **q}
+        if read and nominated:   # a supplier was read but it is none of the nominated ones: the AI's judgement
+            return Outcome(from_ai("fail", r.confidence), r.confidence, expected, read,
+                           f"Supplier read on the item ('{read}') is not a nominated vendor.", extracted, ai_decided=True)
+        return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, read,
+                       "No supplier recorded for this PO and none readable on the item - QC to check the supplier "
+                       f"against the nominated vendors. {r.reason}".strip(), extracted)
     extracted = {"ai": r.__dict__, "supplier": supplier, "batch_no": batch, **q}
     observed = supplier + (f", batch {batch}" if batch else "")
     if not nominated:
@@ -455,7 +668,7 @@ def _nominated_vendor(db: Session, insp: Inspection, check: CheckDef, frame: byt
 
     if not batch:  # BRD 18-20: supplier *and batch* details are verified
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, observed,
-                       f"Nominated supplier {name}, but batch number not recorded - enter the batch number.", extracted)
+                       f"Nominated supplier {name}, but no batch number recorded for this PO - QC to check the batch number.", extracted)
     return Outcome(status, r.confidence, expected, observed, f"Nominated supplier {name}, batch {batch}. Visual: {r.reason}",
                    extracted, ai_decided=True)
 
@@ -533,8 +746,11 @@ def required_inputs(insp: Inspection, check_no: int) -> list[str]:
         return []
     if check_no == 15:  # inner pack: count the pieces when the PO has a packing norm
         return [INNER_PACK_FIELD] if _reading((insp.po.packing_norms or {}).get("pcs_per_inner")) is not None else []
-    if check.method == Method.VENDOR_MASTER and po_data.expected_supplier(insp.po, check.vendor_category):
-        return []   # supplier + batch come from the database; the vendor only shows the tag
+    if check.method == Method.VENDOR_MASTER:
+        # Senior's decision: supplier + batch come from the database, never typed by the vendor. With nothing
+        # recorded for the PO the AI reads the tag and QC checks it (phone test 2026-12-03: the vendor was asked
+        # for a supplier code they do not have).
+        return []
 
     chart = insp.po.size_chart.get(insp.size) if isinstance(insp.po.size_chart, dict) else None
     keys = list(chart.keys()) if isinstance(chart, dict) else []

@@ -63,7 +63,7 @@ class PurchaseOrder(Base):
     article_number: Mapped[str] = mapped_column(String(64))
     style_number: Mapped[str] = mapped_column(String(64))
     color_name: Mapped[str] = mapped_column(String(64))
-    mc: Mapped[str] = mapped_column(String(64))                       # master carton spec as on PO
+    mc: Mapped[str] = mapped_column(String(64))   # MC = merchandise category: PRODUCT on the barcode label
     barcode_number: Mapped[str] = mapped_column(String(64))
     taffeta_number: Mapped[str] = mapped_column(String(64))
     sizes: Mapped[list] = mapped_column(JSON, default=list)           # ["S","M","L"]
@@ -116,6 +116,9 @@ class ReferenceAsset(Base):
     file_path: Mapped[str] = mapped_column(String(512))
     note: Mapped[str] = mapped_column(Text, default="")
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Features of a sample photo read once by the AI (services/sample_features.py):
+    # {"status": "pending" | "done" | "no_ai", "items": {"NECK": "round", "POCKETS": "none", ...}, "read_at": ...}
+    features: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
     po: Mapped[PurchaseOrder] = relationship(back_populates="references")
 
@@ -164,7 +167,12 @@ class CheckResult(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     inspection: Mapped[Inspection] = relationship(back_populates="checks")
-    evidence: Mapped[list["Evidence"]] = relationship(back_populates="check", cascade="all, delete-orphan")
+    # Captures that count. A QC reset moves the earlier captures out of this list (discarded_at set) but keeps
+    # them, with who / when / why, in `all_evidence` for the audit trail.
+    evidence: Mapped[list["Evidence"]] = relationship(
+        primaryjoin="and_(CheckResult.id == Evidence.check_result_id, Evidence.discarded_at.is_(None))",
+        cascade="all, delete-orphan", order_by="Evidence.id", overlaps="check,all_evidence")
+    all_evidence: Mapped[list["Evidence"]] = relationship(viewonly=True, order_by="Evidence.id")
     documents: Mapped[list["CheckDocument"]] = relationship(cascade="all, delete-orphan", order_by="CheckDocument.id")
 
 
@@ -175,8 +183,12 @@ class Evidence(Base):
     file_path: Mapped[str] = mapped_column(String(512))
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     extracted: Mapped[dict] = mapped_column(JSON, default=dict)  # barcode values, OCR text, delta-E, AI raw result
+    # Set when QC resets the check: the capture no longer counts, but it is kept (never deleted) for the audit trail
+    discarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    discarded_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    discard_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
 
-    check: Mapped[CheckResult] = relationship(back_populates="evidence")
+    check: Mapped[CheckResult] = relationship(overlaps="evidence,all_evidence")
 
 
 class CheckDocument(Base):

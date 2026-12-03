@@ -26,6 +26,7 @@ class VisionTask:
     frame: bytes                     # live frame from the vendor's video
     reference: bytes | None = None   # approved PPS / sealer image
     context: dict | None = None      # PO values the AI may need (expected size, color name ...)
+    frame_label: str | None = None   # caption of `frame` when it is not a vendor capture (e.g. the sample photo)
 
 
 @dataclass
@@ -154,7 +155,7 @@ def _task_parts(task: VisionTask) -> list[Part]:
     parts: list[Part] = []
     if task.reference:
         parts += [("text", "APPROVED REFERENCE (PPS / sealer):"), ("image", task.reference)]
-    parts += [("text", "LIVE FRAME from the vendor's video call:"), ("image", task.frame)]
+    parts += [("text", task.frame_label or "LIVE FRAME from the vendor's video call:"), ("image", task.frame)]
     prompt = f"Checklist point: {task.check_title}\nTask: {task.instruction}"
     if task.context:
         prompt += f"\nPO data: {json.dumps(task.context)}"

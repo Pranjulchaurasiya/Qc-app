@@ -12,7 +12,7 @@ For each pending checklist point:
      submitted / decided or after AGENT_IDLE_AFTER_DONE_S without a tap
 
 Messages exchanged over the LiveKit data channel (topic "qc"), JSON:
-  agent -> room : agent_ready | instruction | waiting_for_input | waiting_for_capture | reshow | result | skipped
+  agent -> room : agent_ready | instruction | waiting_for_input | waiting_for_capture | countdown | reshow | result | skipped
                   | no_video | done | error
   room  -> agent: readings {check_no, measured?, supplier_code?, batch_no?} | codes {check_no, codes[]}
                   goto {check_no} | skip | capture | stop
@@ -74,6 +74,8 @@ class AgentTiming:
     remind_s: float = 30.0           # repeat the instruction this often while waiting for a reading / tap
     max_attempts: int = 3
     capture: str = field(default_factory=lambda: settings.agent_capture)   # "tap" | "auto"
+    capture_delay_s: float = field(default_factory=lambda: settings.agent_capture_delay_s)   # tap -> photo
+    tap_window_s: float = 1.0        # after the countdown: frames watched to choose the sharpest
     idle_after_done_s: float = field(default_factory=lambda: settings.agent_idle_after_done_s)
     status_check_s: float = 15.0     # after "done": how often to look whether the inspection was submitted
 
@@ -267,9 +269,21 @@ class InspectionController:
                     self.sampler.decode_barcodes = False
                     await self.messenger.send({"type": "skipped", "check_no": no, "reason": "Capture now not tapped"})
                     return True
-            await self._sleep(self.t.settle_s)
-            window_start = time.monotonic() if not self._capture else time.monotonic() - 1.0
-            if not self._capture:
+            if self.t.tap:
+                # Countdown after the tap: the frame at the tap itself shows a hand on the phone, not the item
+                # (phone test 2026-12-03). A second tap during the countdown means "now".
+                self._capture = False
+                if self.t.capture_delay_s > 0:
+                    await self.messenger.send({"type": "countdown", "check_no": no,
+                                               "seconds": self.t.capture_delay_s})
+                    await self._sleep(self.t.capture_delay_s)
+                self._capture = False
+                window_start = time.monotonic()
+                await self._sleep(self.t.tap_window_s)
+                self._capture = False
+            else:
+                await self._sleep(self.t.settle_s)
+                window_start = time.monotonic()
                 await self._sleep(self.t.window_s)
             if self._interrupted:
                 self.sampler.decode_barcodes = False
