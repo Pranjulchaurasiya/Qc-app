@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 from app.api.deps import current_user, get_po_for, require
 from app.core.database import get_db
 from app.models import AsnShipment, Inspection, PoSupplier, PurchaseOrder, ReferenceAsset, Role, User
-from app.schemas import AsnIn, POCreate, POOut, POUpdate, PoSupplierIn, PoSupplierOut, ReferenceOut, SrmImportOut
-from app.services import jobs, sample_features, srm_files, storage, uploads
+from app.schemas import AsnIn, POCreate, POOut, POUpdate, PoSupplierIn, PoSupplierOut, ReferenceOut, SrmFetchIn, SrmImportOut
+from app.services import jobs, sample_features, srm_api, srm_files, storage, uploads
+from app.services.verification import release_connection
 
 router = APIRouter(prefix="/api/pos", tags=["purchase orders"])
 
@@ -53,24 +54,14 @@ def import_srm_files(
     The PO TXT creates / updates the PO with every size's expected tag values (EAN, inch size, MRP, season,
     design, style); the tag and TF PDFs become per-size reference images and the PP photo the PPS reference,
     so QC sees what each check is matched against. PO data from the TXT: admin only; QC may add the files."""
-    created, po, has_txt = False, None, po_txt is not None and bool(po_txt.filename)
+    created, has_txt = False, po_txt is not None and bool(po_txt.filename)
     if has_txt:
         if user.role != Role.ADMIN:
             raise HTTPException(403, "Only admin loads PO data - QC can add the tag / TF PDFs and PP photo")
         raw = po_txt.file.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
             raise HTTPException(413, "PO file is larger than 1 MB")
-        fields = srm_files.po_fields(srm_files.parse_po_txt(raw.decode("utf-8", errors="replace")))
-        po = db.scalar(select(PurchaseOrder).where(PurchaseOrder.po_number == fields["po_number"]))
-        if po is None:
-            if not vendor_code.strip():
-                raise HTTPException(422, "New PO: give the vendor code (it is not in the PO file)")
-            po = PurchaseOrder(vendor_code=vendor_code.strip(), **(fields | ({"mc": mc.strip()} if mc.strip() else {})))
-            db.add(po)
-            created = True
-        else:
-            _update_from_srm(db, po, fields, vendor_code.strip(), mc.strip())
-        db.flush()
+        po, created = _load_po_txt(db, raw.decode("utf-8", errors="replace"), vendor_code, mc)
     else:
         po = db.scalar(select(PurchaseOrder).where(PurchaseOrder.po_number == po_number.strip()))
         if po is None:
@@ -84,30 +75,94 @@ def import_srm_files(
         data, ext, _ = uploads.read_document(upload)
         if ext != ".pdf":
             raise HTTPException(415, f"{kind}: send the PDF from SRM")
-        pages = srm_files.pdf_pages(data)
-        _replace_references(db, po, kind)
-        for no, (png, text) in enumerate(pages, 1):
-            size = srm_files.size_of_page(text, po.sizes, po.size_codes or {})
-            if size is None and len(pages) > 1:
-                skipped.append(f"{kind} page {no}")
-                continue
-            path = storage.save_file(png, f"references/{po.po_number}", ".png")
-            refs.append(ReferenceAsset(po_id=po.id, kind=kind, color_name=po.color_name, size=size,
-                                       note=f"SRM {upload.filename} page {no}", file_path=path))
+        _load_pdf(db, po, kind, data, f"SRM {upload.filename}", refs, skipped)
     if pp_photo is not None and pp_photo.filename:
         data, ext = uploads.read_image(pp_photo)
-        path = storage.save_file(data, f"references/{po.po_number}", ext)
-        refs.append(ReferenceAsset(po_id=po.id, kind="pps", color_name=po.color_name, size=None,
-                                   note=f"PP sample {pp_photo.filename}", file_path=path))
+        refs.append(_pps(po, data, ext, f"PP sample {pp_photo.filename}"))
     if not has_txt and not refs and not skipped:
         raise HTTPException(422, "No files sent")
+    return _finish(db, po, created, refs, skipped)
+
+
+@router.post("/srm-fetch", response_model=SrmImportOut)
+def fetch_from_srm(body: SrmFetchIn, db: Session = Depends(get_db), _: User = Depends(require(Role.ADMIN))):
+    """Option B (SRM PR #527): give only the PO number - the PO TXT, barcode tag PDF and taffeta PDF come from the
+    SRM label API, and the article photo from the article master as the PPS reference when the PO has none.
+    The PO TXT must come; a PDF or photo SRM cannot give is reported in 'notes' and the rest is still loaded."""
+    release_connection(db)               # the SRM calls below can take a minute: no DB connection held meanwhile
+    notes, pdfs = [], []
+    with srm_api.client() as client:
+        try:
+            txt = srm_api.po_txt(client, body.po_number)
+        except srm_api.SrmApiError as e:
+            raise HTTPException(e.status, str(e)) from e
+        fields = srm_files.po_fields(srm_files.parse_po_txt(txt))
+        if fields["po_number"] != body.po_number:
+            raise HTTPException(502, f"SRM sent the TXT of PO {fields['po_number']} for {body.po_number}")
+        for fmt, kind, what in (("pricetag", "barcode_tag", "barcode tag PDF"), ("tft", "taffeta", "taffeta PDF")):
+            try:
+                pdfs.append((kind, fmt, srm_api.label_pdf(client, body.po_number, fmt)))
+            except srm_api.SrmApiError as e:
+                notes.append(f"{what}: {e}")
+        photo = srm_api.article_photo(client, fields["article_number"], fields["color_name"])
+
+    po, created = _load_po_txt(db, txt, body.vendor_code, body.mc)
+    refs, skipped = [], []
+    for kind, fmt, pdf in pdfs:
+        _load_pdf(db, po, kind, pdf, f"SRM label API {fmt}", refs, skipped)
+    if not any(r.kind == "pps" for r in po.references):
+        if photo is None:
+            notes.append("No article photo in the article master - upload the PP sample photo.")
+        else:
+            refs.append(_pps(po, photo, ".jpg", "Article photo from the SRM article master"))
+    return _finish(db, po, created, refs, skipped, notes)
+
+
+def _load_po_txt(db: Session, text: str, vendor_code: str, mc: str) -> tuple[PurchaseOrder, bool]:
+    """Create or update the PO from the SRM PO TXT. Returns (po, created)."""
+    fields = srm_files.po_fields(srm_files.parse_po_txt(text))
+    po = db.scalar(select(PurchaseOrder).where(PurchaseOrder.po_number == fields["po_number"]))
+    if po is None:
+        if not vendor_code.strip():
+            raise HTTPException(422, "New PO: give the vendor code (it is not in the PO file)")
+        po = PurchaseOrder(vendor_code=vendor_code.strip(), **(fields | ({"mc": mc.strip()} if mc.strip() else {})))
+        db.add(po)
+        db.flush()
+        return po, True
+    _update_from_srm(db, po, fields, vendor_code.strip(), mc.strip())
+    db.flush()
+    return po, False
+
+
+def _load_pdf(db: Session, po: PurchaseOrder, kind: str, data: bytes, note: str,
+              refs: list[ReferenceAsset], skipped: list[str]) -> None:
+    """One SRM label PDF -> one reference image per size page; replaces the earlier PDF of the same kind."""
+    pages = srm_files.pdf_pages(data)
+    _replace_references(db, po, kind)
+    for no, (png, text) in enumerate(pages, 1):
+        size = srm_files.size_of_page(text, po.sizes, po.size_codes or {})
+        if size is None and len(pages) > 1:
+            skipped.append(f"{kind} page {no}")
+            continue
+        path = storage.save_file(png, f"references/{po.po_number}", ".png")
+        refs.append(ReferenceAsset(po_id=po.id, kind=kind, color_name=po.color_name, size=size,
+                                   note=f"{note} page {no}", file_path=path))
+
+
+def _pps(po: PurchaseOrder, data: bytes, ext: str, note: str) -> ReferenceAsset:
+    path = storage.save_file(data, f"references/{po.po_number}", ext)
+    return ReferenceAsset(po_id=po.id, kind="pps", color_name=po.color_name, size=None, note=note, file_path=path)
+
+
+def _finish(db: Session, po: PurchaseOrder, created: bool, refs: list[ReferenceAsset], skipped: list[str],
+            notes: list[str] | None = None) -> SrmImportOut:
     db.add_all(refs)
     db.flush()
     queued = [sample_features.queue(db, r) for r in refs]   # PP photo: read its features in the background
     db.commit()
     jobs.kick(db, *queued)
     db.refresh(po)
-    return SrmImportOut(po=POOut.model_validate(po), created=created,
+    return SrmImportOut(po=POOut.model_validate(po), created=created, notes=notes or [],
                         references=[ReferenceOut.model_validate(r) for r in refs], skipped_pages=skipped)
 
 

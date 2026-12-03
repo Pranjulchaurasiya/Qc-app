@@ -114,6 +114,7 @@ async function goHome() {
   $("#qc-filters").hidden = isVendor();
   $("#insp-list-title").textContent = isVendor() ? "My inspections" : "Inspections";
   $("#srm-card").hidden = !(S.role === "qc" || S.role === "admin");
+  $("#srm-fetch").hidden = S.role !== "admin";
   if (isVendor()) await renderPOs();
   await renderInspections();
 }
@@ -355,20 +356,35 @@ function refBox(no) {
   }
   return box;
 }
+function srmSummary(r) {
+  const kinds = {};
+  for (const x of r.references) kinds[x.kind] = (kinds[x.kind] || 0) + 1;
+  return `PO ${r.po.po_number} ${r.created ? "created" : "updated"} – sizes ${r.po.sizes.join(", ")}. `
+    + (Object.keys(kinds).length ? "Stored: " + Object.entries(kinds).map(([k, n]) => `${KIND_LABEL[k] || k} ×${n}`).join(", ") + ". " : "")
+    + (r.skipped_pages.length ? `Skipped (size not on PO): ${r.skipped_pages.join(", ")}. ` : "")
+    + ((r.notes || []).length ? `Not fetched: ${r.notes.join(" ")}` : "");
+}
 $("#srm-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const fd = new FormData(ev.target);
   for (const [k, v] of [...fd.entries()]) if (v instanceof File && !v.size) fd.delete(k);   // send only chosen files
   const out = $("#srm-result"); out.textContent = "Loading…";
   try {
-    const r = await api("/pos/srm-files", { method: "POST", body: fd });
-    const kinds = {};
-    for (const x of r.references) kinds[x.kind] = (kinds[x.kind] || 0) + 1;
-    out.textContent = `PO ${r.po.po_number} ${r.created ? "created" : "updated"} – sizes ${r.po.sizes.join(", ")}. `
-      + (Object.keys(kinds).length ? "Stored: " + Object.entries(kinds).map(([k, n]) => `${KIND_LABEL[k] || k} ×${n}`).join(", ") + ". " : "")
-      + (r.skipped_pages.length ? `Skipped (size not on PO): ${r.skipped_pages.join(", ")}.` : "");
+    out.textContent = srmSummary(await api("/pos/srm-files", { method: "POST", body: fd }));
     ev.target.reset();
   } catch (e) { out.textContent = ""; toast(e.message, 6000); }
+});
+// Option B: only the PO number - the SRM label API sends the PO TXT, barcode and TF PDFs (admin)
+$("#srm-fetch").addEventListener("click", async () => {
+  const f = $("#srm-form"), po = f.po_number.value.trim(), btn = $("#srm-fetch");
+  if (!/^\d{10}$/.test(po)) { toast("Type the 10-digit PO number first", 4000); f.po_number.focus(); return; }
+  const out = $("#srm-result"); out.textContent = `Fetching PO ${po} from SRM… (up to a minute)`; btn.disabled = true;
+  try {
+    out.textContent = srmSummary(await api("/pos/srm-fetch", { method: "POST",
+      json: { po_number: po, vendor_code: f.vendor_code.value.trim() } }));
+    f.reset();
+  } catch (e) { out.textContent = ""; toast(e.message, 8000); }
+  finally { btn.disabled = false; }
 });
 const firstPending = () => (S.insp.checks.find((c) => c.status === "pending") || {}).check_no ?? null;
 const checkByNo = (no) => S.insp.checks.find((c) => c.check_no === no);

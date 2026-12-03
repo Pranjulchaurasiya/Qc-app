@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     # always wait for QC. Enable only after the pilot on real garments.
     # Escalation (BRD 4C): POST a message here when a critical check fails, e.g. a Teams / Slack incoming webhook.
     alert_webhook_url: str = ""
+    # SRM label API (SRM PR #527): fetch a PO's TXT, barcode tag PDF and taffeta PDF by PO number. Read-only.
+    # The key is the QC app's own key (SRM secret QC_APP_LABEL_KEY); keep it in .env only.
+    srm_label_api_url: str = ""
+    srm_label_api_key: str = ""
+    srm_api_timeout_s: float = 90.0
 
     autopilot_enabled: bool = False
     autopilot_wait_hours: float = 24.0

@@ -242,6 +242,13 @@ class SrmImportOut(BaseModel):
     created: bool                       # a new PO was made from the PO TXT
     references: list[ReferenceOut]      # tag / taffeta pages and PP photo stored as references
     skipped_pages: list[str] = []       # PDF pages whose size could not be found on the PO
+    notes: list[str] = []               # Fetch from SRM: what could not be fetched (the rest is loaded)
+
+
+class SrmFetchIn(BaseModel):
+    po_number: str = Field(pattern=r"^\d{10}$")
+    vendor_code: str = ""               # needed only when the PO is new here
+    mc: str = ""
 
 
 class InspectionCreate(BaseModel):
