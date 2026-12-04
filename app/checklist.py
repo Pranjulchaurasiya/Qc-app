@@ -41,7 +41,8 @@ CHECKLIST: tuple[CheckDef, ...] = (
     CheckDef(5, "Size label", Method.OCR_MATCH, False,
              "Show the size label close up.", po_field="size", reference_kind="size_label"),
     CheckDef(6, "Barcode / taffeta number as per PO", Method.BARCODE_MATCH, True,
-             "Show the barcode label and the taffeta label one after the other, close up."),
+             "Show the taffeta label (the sewn-in fabric label with the taffeta number) close up. "
+             "The price tag was already shown at check 2."),
     CheckDef(7, "Trims as per sealer", Method.VISUAL_COMPARE, False,
              "Show buttons, trims and accessories close up.", reference_kind="sealer"),
     CheckDef(8, "Weight as per sealer", Method.MEASUREMENT, False,

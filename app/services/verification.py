@@ -476,7 +476,9 @@ def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: 
 
 def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: CheckInputs, q: dict,
                      blur_issues: list[str] | None = None) -> Outcome:
-    """BRD 4B: Match / Mismatch / Unable to Read. Missing, unreadable, duplicate or mismatched identifiers are flagged."""
+    """BRD 4B: Match / Mismatch / Unable to Read. Missing, unreadable, duplicate or mismatched identifiers are flagged.
+    The vendor shows the taffeta label (2026-12-04); the barcode of the price tag comes from this photo or from what
+    check 2 read on the price tag (`inp.tag_read`), so the two labels are compared with the PO and with each other."""
     po = insp.po
     ids = po_data.codes_for(po, insp.size)   # this size's barcode / taffeta / article
     raw = [c.strip() for c in inp.codes + barcode.decode(frame) if c and c.strip()]
@@ -484,32 +486,53 @@ def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: Check
     codes = list(dict.fromkeys(c for c in raw if not _is_web_link(c)))
     expected = f"barcode {ids.barcode_number}, taffeta {ids.taffeta_number}, article {ids.article_number}"
     observed = ", ".join(codes)
-    extracted = {"codes": codes, "ignored_links": links, **q}
+    tag_ean = str((inp.tag_read or {}).get("ean") or "").strip()     # price tag EAN read at check 2
+    extracted = {"codes": codes, "ignored_links": links, "price_tag_ean": tag_ean or None, **q}
     known = {_norm(ids.barcode_number), _norm(ids.taffeta_number)} - {""}
     norm_codes = {_norm(c) for c in codes}
     found_bar = bool(_norm(ids.barcode_number)) and _norm(ids.barcode_number) in norm_codes
     found_taf = bool(_norm(ids.taffeta_number)) and _norm(ids.taffeta_number) in norm_codes
     others = [c for c in codes if _norm(c) not in known]
+    tag_ok = bool(tag_ean) and bool(_norm(ids.barcode_number)) and _norm(tag_ean) == _norm(ids.barcode_number)
 
-    if not codes:
+    if tag_ean and not tag_ok:   # BRD 4B: the price tag already differs from the PO - the labels cannot match
+        return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, f"{observed}; price tag EAN {tag_ean} (check 2)",
+                       f"Labels do not match: price tag EAN {tag_ean} (check 2), PO barcode {ids.barcode_number} "
+                       "- QC to check both labels.", extracted)
+    if not codes and not tag_ok:
         if blur_issues:   # nothing decoded and the photo is blurry / dark: tell the vendor why, so the agent asks again
             return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, "", "Reshow item: " + " ".join(blur_issues), extracted)
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, "", "Unable to read - show labels closer.", extracted)
-    if not found_bar:
-        if not others:  # only the taffeta code was seen
+    if not codes and blur_issues:  # price tag known, but the taffeta label photo is blurry / dark
+        return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, "", "Reshow item: " + " ".join(blur_issues), extracted)
+    if not found_bar and not tag_ok:
+        if not others:  # only the taffeta code was seen, and the price tag is not read yet
             return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed,
                            "Unable to read the barcode label - show it closer.", extracted)
         return Outcome(CheckStatus.FAIL, 1.0, expected, observed, "Barcode does not match PO.", extracted)
+    if tag_ok and not found_taf and others and not found_bar:   # taffeta label shows another code than the PO
+        return Outcome(CheckStatus.FAIL, 1.0, expected, observed,
+                       f"Taffeta label shows {', '.join(others)}, PO taffeta number is {ids.taffeta_number}.", extracted)
 
-    # Read the printed identifiers of both labels: taffeta number (often text, not a barcode) and article / style.
+    # Read the printed identifiers: taffeta number (often text, not a barcode) and article / style.
     r = get_provider().analyze(VisionTask(
-        check.title, "Read every identifier printed on the barcode label and on the taffeta label exactly as printed "
-                     "(article number, style number, taffeta number, color, size). Put them all in observed_text.", frame))
+        check.title, "Read every identifier printed on the taffeta label (and on the barcode label if it is shown) "
+                     "exactly as printed (article number, style number, taffeta number, color, size). Put them all in "
+                     "observed_text. Also add the line 'TAFFETA_LABEL: yes' if the taffeta label is shown - the small "
+                     "(often sewn-in) label with only article number, size, color, design and a barcode, no price - or "
+                     "'TAFFETA_LABEL: no' if only the price tag is shown (it has MRP / price, PRODUCT, 'Marketed by')."
+                     + READ_ONLY, frame))
     extracted["ai"] = r.__dict__
     text = r.observed_text if r.verdict != "unsure" else ""
+    if re.search(r"TAFFETA_LABEL\s*:\s*no\b", text, flags=re.I):   # the price tag again, not the taffeta label
+        return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, observed,
+                       "Reshow item: show the taffeta label (the sewn-in fabric label), not the price tag.", extracted)
+    text = re.sub(r"TAFFETA_LABEL\s*:\s*\w+", "", text, flags=re.I).strip(" ;|\n")
     taffeta_by_ai = not found_taf and r.verdict != "fail" and _contains(ids.taffeta_number, text)
     found_taf = found_taf or taffeta_by_ai
     article_seen = _contains(ids.article_number, text) or _contains(po.style_number, text)
+    if tag_ok and not found_bar:   # the barcode was matched on the price tag at check 2, not on this photo
+        observed = f"{observed}; price tag EAN {tag_ean} (check 2)".lstrip("; ")
 
     if others:
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed,
@@ -519,7 +542,11 @@ def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: Check
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected,
                        f"{observed}; labels read: {text}" if text else observed,
                        f"Barcode matches PO, but the AI flagged the labels: {r.reason} - QC to verify.", extracted)
+    bar_from_tag = tag_ok and not found_bar
     if not found_taf:
+        if bar_from_tag:   # the taffeta label is what this photo is for
+            return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed,
+                           "Unable to read the taffeta number - show the taffeta label closer.", extracted)
         return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, observed, "Barcode OK, taffeta number not confirmed.", extracted)
     if text and not article_seen:
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, f"{observed}; labels read: {text}",
@@ -527,10 +554,14 @@ def _barcode_taffeta(insp: Inspection, check: CheckDef, frame: bytes, inp: Check
                        extracted)
     article_note = (f" Article / style {ids.article_number} found on labels." if article_seen
                     else " Article / style text not read - identified by the barcode.")
+    barcode_note = (f"Taffeta label matches PO; price tag barcode {tag_ean} matched at check 2" if bar_from_tag
+                    else "Barcode and taffeta match PO" + (f"; price tag EAN {tag_ean} at check 2 is the same" if tag_ok else ""))
     if taffeta_by_ai:
         return Outcome(from_ai("pass", r.confidence), r.confidence, expected, f"{observed}; labels read: {text}",
-                       "Barcode matches PO; taffeta number read from the label." + article_note, extracted, ai_decided=True)
-    return Outcome(CheckStatus.PASS, 1.0, expected, observed, "Barcode and taffeta match PO." + article_note, extracted)
+                       ("Taffeta number read from the label; price tag barcode matched at check 2." if bar_from_tag
+                        else "Barcode matches PO; taffeta number read from the label.") + article_note,
+                       extracted, ai_decided=True)
+    return Outcome(CheckStatus.PASS, 1.0, expected, observed, barcode_note + "." + article_note, extracted)
 
 
 def _packing_list(insp: Inspection, check: CheckDef, frame: bytes, q: dict) -> Outcome:

@@ -8,6 +8,7 @@ attempt's record ("replaced_review") and cleared, so the check shows the new res
 reviewer's name next to it. A check QC failed cannot turn into a Pass by re-capturing: it goes to
 Manual Review for QC to confirm.
 """
+import dataclasses
 from datetime import datetime, timezone
 
 from sqlalchemy import update
@@ -24,10 +25,22 @@ class EvidenceError(ValueError):
 
 
 # One tag photo, several checks (user request 2026-12-03): the barcode / price tag captured for check 2 also shows
-# the PRODUCT (MC, check 3) and the barcode / EAN (check 6). Those still pending get the same photo, so the vendor
-# shows the tag once. A shared result is kept only when it is clear; otherwise the check stays pending and the
-# vendor is asked for it as usual.
-SHARED_PHOTO = {2: (3, 6)}
+# the PRODUCT (MC, check 3), so check 3 gets the same photo while still pending. A shared result is kept only when
+# it is clear; otherwise the check stays pending and the vendor is asked for it as usual.
+# Check 6 is NOT filled from the price tag (BRD 4B, 2026-12-04): the vendor shows the taffeta label itself, and
+# check 6 compares it with the PO and with the price tag read at check 2.
+SHARED_PHOTO = {2: (3,)}
+PRICE_TAG_CHECK, TAFFETA_CHECK = 2, 6
+
+
+def _price_tag_read(insp: Inspection) -> dict | None:
+    """What check 2 read on the price tag (EAN, article ...), from its newest capture - for check 6."""
+    chk = next((c for c in insp.checks if c.check_no == PRICE_TAG_CHECK), None)
+    for ev in reversed(chk.evidence if chk is not None else []):
+        read = (ev.extracted or {}).get("tag_read")
+        if read:
+            return dict(read)
+    return None
 
 
 def _clear(outcome: Outcome) -> bool:
@@ -88,6 +101,8 @@ def _record(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: 
     # Load what the checks read from the PO, then hand the connection back: the AI call can take 5-40 s.
     po = insp.po
     _ = (po.suppliers, po.shipments)
+    if check_no == TAFFETA_CHECK and inputs.tag_read is None:
+        inputs = dataclasses.replace(inputs, tag_read=_price_tag_read(insp))   # compare the two labels
     release_connection(db)
     try:
         outcome = run_check(db, insp, BY_NO[check_no], frame, inputs)

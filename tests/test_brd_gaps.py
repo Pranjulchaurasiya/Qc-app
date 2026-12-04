@@ -276,3 +276,24 @@ def test_report_has_reviewer_approver_closure_and_references():
 
     pdf = report.build_pdf(insp, [insp], extras)
     assert pdf.startswith(b"%PDF") and len(pdf) > 1000
+
+
+# ---------- check 6 with the taffeta label only (2026-12-04): the price tag barcode comes from check 2 ----------
+
+def test_check6_taffeta_text_only_and_price_tag_from_check_2_passes(ai):
+    ai(f"ART-77 / ST-9 {TAF}\nTAFFETA_LABEL: yes")
+    out = _run(6, codes=[], tag_read={"ean": BAR})
+    assert out.suggestion == CheckStatus.PASS or out.status == CheckStatus.PASS
+    assert "price tag barcode matched at check 2" in out.reason and f"price tag EAN {BAR} (check 2)" in out.observed
+
+
+def test_check6_taffeta_label_with_another_code_fails(ai):
+    ai("")
+    out = _run(6, codes=["TF-0000-X"], tag_read={"ean": BAR})
+    assert out.status == CheckStatus.FAIL and "Taffeta label shows TF-0000-X" in out.reason
+
+
+def test_check6_taffeta_number_unreadable_asks_closer(ai):
+    ai("ART-77\nTAFFETA_LABEL: yes")
+    out = _run(6, codes=[], tag_read={"ean": BAR})
+    assert out.status == CheckStatus.MANUAL_REVIEW and out.reason.startswith("Unable to read the taffeta number")
