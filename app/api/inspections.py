@@ -45,7 +45,7 @@ def _out(insp: Inspection, with_rca: bool = True) -> InspectionOut:
     po = insp.po
     return InspectionOut.model_validate(insp).model_copy(update={
         "po_number": po.po_number, "asn_number": po.asn_number, "article_number": po_data.codes_for(po, insp.size).article_number,
-        "vendor_code": po.vendor_code, "progress": s["progress"], "summary": s["state"],
+        "vendor_code": po.vendor_code, "session_code": integrity.code_for(insp), "progress": s["progress"], "summary": s["state"],
         "checks": [_check_out(c, insp, with_rca) for c in insp.checks]})
 
 

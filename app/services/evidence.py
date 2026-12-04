@@ -145,7 +145,11 @@ def _record(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: 
     if same_call:                        # AI-judged check: cause + suggestion came with the verdict
         extracted["rca"] = same_call
         rca.apply(chk, same_call)
-    ev = Evidence(file_path=path, extracted=extracted)
+    signature = integrity.photo_signature(frame)
+    reused = integrity.find_reused(db, insp, signature)   # almost the same picture as in another inspection?
+    if reused:
+        extracted["reused"] = reused
+    ev = Evidence(file_path=path, extracted=extracted, phash=signature)
     chk.evidence.append(ev)
     db.flush()                           # ev.id for the job
     # Jobs are saved with the capture (one commit), so a restart cannot lose them - services/jobs.py
@@ -153,7 +157,7 @@ def _record(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: 
     alert_job = None
     if BY_NO[check_no].critical and status == CheckStatus.FAIL and previous_status != CheckStatus.FAIL:
         alert_job = alerts.notify_critical(db, insp, check_no, reason)   # BRD 4C: escalate to the QC authority
-    integrity_job = integrity.queue(db, insp, ev.id)   # same garment + session code, checked in the background
+    integrity_job = integrity.queue(db, insp, check_no, ev.id)   # same garment as check 1? (background)
     db.commit()
     jobs.kick(db, rca_job, alert_job, integrity_job)
     return chk

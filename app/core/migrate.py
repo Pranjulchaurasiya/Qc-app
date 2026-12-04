@@ -24,7 +24,7 @@ BASELINE = "0001"
 ALEMBIC_INI = Path(__file__).resolve().parents[2] / "alembic.ini"
 _ADDED_AFTER_BASELINE = {("check_results", "sample_no"), ("purchase_orders", "size_codes"),
                          ("evidence", "discarded_at"), ("evidence", "discarded_by_id"), ("evidence", "discard_reason"),
-                         ("reference_assets", "features"), ("inspections", "session_code")}   # columns later migrations add; never pre-create them
+                         ("reference_assets", "features"), ("inspections", "session_code"), ("evidence", "phash")}   # columns later migrations add; never pre-create them
 _TABLES_AFTER_BASELINE = {"check_documents", "agent_jobs", "background_jobs"}             # tables later migrations create
 
 

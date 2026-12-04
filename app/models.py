@@ -140,8 +140,8 @@ class Inspection(Base):
     decided_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     decision_note: Mapped[str] = mapped_column(Text, default="")
     exception_recorded: Mapped[bool] = mapped_column(Boolean, default=False)
-    # Random code the vendor writes on a slip and keeps in every photo (services/integrity.py). "" = inspection
-    # started before session codes existed: nothing to check against.
+    # Random code for a slip in every photo - only asked for when SESSION_CODE_REQUIRED=true
+    # (services/integrity.py). "" = inspection started before session codes existed.
     session_code: Mapped[str] = mapped_column(String(8), default="", server_default="")
 
     po: Mapped[PurchaseOrder] = relationship()
@@ -186,6 +186,8 @@ class Evidence(Base):
     file_path: Mapped[str] = mapped_column(String(512))
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     extracted: Mapped[dict] = mapped_column(JSON, default=dict)  # barcode values, OCR text, delta-E, AI raw result
+    # Signature of the picture (services/integrity.py): finds a photo already used in another inspection
+    phash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # Set when QC resets the check: the capture no longer counts, but it is kept (never deleted) for the audit trail
     discarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     discarded_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)

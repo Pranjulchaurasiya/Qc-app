@@ -44,9 +44,12 @@ class Settings(BaseSettings):
     ai_auto_decide: bool = False
     # Root cause + suggestion on the first failure (same AI call for AI checks, one background call for rule checks)
     ai_rca_enabled: bool = True
-    # Anti-fraud: on every capture the AI looks for the inspection's session code and compares the garment with
-    # the photo of check 1 (services/integrity.py). One extra AI call per capture, in the background.
+    # Anti-fraud, automatic (services/integrity.py): every capture is compared with the captures of other
+    # inspections (reused photo) and, by the AI in the background, with the garment shown at check 1.
     integrity_check_enabled: bool = True
+    # Also ask the vendor to keep the inspection's code on a slip in every photo. Off: it is extra work for
+    # the vendor on every photo (user, 2026-12-05). Turn on only where a vendor is not trusted.
+    session_code_required: bool = False
     # After the pilot, switch AI decisions on one check at a time, e.g. "2,3,5" (see the AI-vs-QC agreement report).
     ai_auto_decide_checks: str = ""
     # Pilot report: a check is "ready" for automatic decisions at this many QC-confirmed samples and agreement,
