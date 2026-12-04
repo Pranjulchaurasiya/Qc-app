@@ -140,6 +140,9 @@ class Inspection(Base):
     decided_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     decision_note: Mapped[str] = mapped_column(Text, default="")
     exception_recorded: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Random code the vendor writes on a slip and keeps in every photo (services/integrity.py). "" = inspection
+    # started before session codes existed: nothing to check against.
+    session_code: Mapped[str] = mapped_column(String(8), default="", server_default="")
 
     po: Mapped[PurchaseOrder] = relationship()
     checks: Mapped[list["CheckResult"]] = relationship(

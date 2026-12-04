@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import CheckStatus, Inspection, InspectionStatus
+from app.services import integrity
 
 log = logging.getLogger("qc.autopilot")
 
@@ -46,7 +47,7 @@ def why_not(insp: Inspection, now: datetime) -> str | None:
     if any(c.reviewer_id is not None and _aware(c.updated_at) and _aware(c.updated_at) > submitted
            for c in insp.checks):
         return "QC is working on it"
-    return None
+    return integrity.blocks_autopilot(insp)   # a photo that may be of another garment / session waits for QC
 
 
 def run_once(db: Session, now: datetime | None = None) -> list[int]:

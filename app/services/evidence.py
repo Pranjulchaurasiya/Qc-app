@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.checklist import BY_NO
 from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, User
-from app.services import alerts, jobs, rca, storage
+from app.services import alerts, integrity, jobs, rca, storage
 from app.services.verification import CheckInputs, Outcome, release_connection, run_check
 
 
@@ -153,8 +153,9 @@ def _record(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: 
     alert_job = None
     if BY_NO[check_no].critical and status == CheckStatus.FAIL and previous_status != CheckStatus.FAIL:
         alert_job = alerts.notify_critical(db, insp, check_no, reason)   # BRD 4C: escalate to the QC authority
+    integrity_job = integrity.queue(db, insp, ev.id)   # same garment + session code, checked in the background
     db.commit()
-    jobs.kick(db, rca_job, alert_job)
+    jobs.kick(db, rca_job, alert_job, integrity_job)
     return chk
 
 

@@ -120,6 +120,7 @@ def _finish(factory: sessionmaker, job_id: int, attempts: int, error: str, give_
 def run_due(factory: sessionmaker, limit: int = 20) -> int:
     """One poll: give up stale jobs that used all attempts, run due jobs, delete old finished ones."""
     import app.services.alerts  # noqa: F401  (registers the handlers)
+    import app.services.integrity  # noqa: F401
     import app.services.rca  # noqa: F401
     now = utcnow()
     with factory() as db:

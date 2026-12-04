@@ -285,6 +285,8 @@ class CheckOut(ORM):
     # what the system / AI itself says about the latest capture (pass / fail) when QC must confirm it; `confidence`
     # is how sure it is of THAT verdict - 92% on a suggested Fail means "92% sure it is NOT ok" (phone test 2026-12-03)
     ai_suggestion: str | None = None
+    # same garment + session code of the latest capture (services/integrity.py); None = not checked (yet)
+    integrity: dict | None = None
     status: str
     ai_status: str | None
     confidence: float | None
@@ -311,6 +313,7 @@ class InspectionOut(ORM):
     submitted_at: datetime | None
     decided_at: datetime | None
     decision_note: str
+    session_code: str = ""
     progress: str = ""
     summary: str = ""
     checks: list[CheckOut] = []

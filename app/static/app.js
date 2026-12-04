@@ -199,6 +199,14 @@ function renderInspection() {
     ["Color", i.color_name], ["Size", i.size], ["Vendor", i.vendor_code], ["Type", i.inspection_type.replaceAll("_", " ")]]) {
     meta.append(el("span", {}, el("span", { class: "muted" }, `${k} `), el("b", {}, v)));
   }
+  // anti-fraud: the vendor writes this code on a slip and keeps it next to the garment in every photo
+  const code = $("#session-code");
+  code.hidden = !i.session_code;
+  if (i.session_code) {
+    code.replaceChildren(el("span", { class: "code-label" }, "Session code"), el("b", { class: "code-value" }, i.session_code),
+      el("span", {}, isVendor() ? "Write this code on a slip and keep it next to the garment in every photo."
+        : "The vendor keeps this code on a slip in every photo. Each photo is also compared with the garment of check 1."));
+  }
   const done = i.checks.filter((c) => c.status !== "pending").length;
   $("#progress-bar").style.width = `${(done / i.checks.length) * 100}%`;
   $("#progress-text").textContent = `${done} of ${i.checks.length} checks completed`;
@@ -229,10 +237,12 @@ function renderCheck(c, isOpen) {
   // green for a pass, light red for a fail - also when it is the AI's suggestion still waiting for QC
   const aiSays = c.status === "manual_review" && ["pass", "fail"].includes(c.ai_suggestion) ? c.ai_suggestion : null;
   const tone = ["pass", "fail"].includes(c.status) ? c.status : aiSays;
+  const flagged = c.integrity && c.integrity.level !== "ok";   // session code missing / maybe another garment
   const li = el("li", { class: `check${tone ? " tone-" + tone : ""}${c.check_no === S.current ? " current" : ""}${isOpen ? " open" : ""}`, "data-no": c.check_no });
   li.append(el("div", { class: "check-top" },
     el("span", { class: "check-no" }, c.check_no),
-    el("span", { class: "check-title" }, c.title, c.critical ? el("span", { class: "crit" }, "  CRITICAL") : null),
+    el("span", { class: "check-title" }, c.title, c.critical ? el("span", { class: "crit" }, "  CRITICAL") : null,
+      flagged ? el("span", { class: `integrity-mark ${c.integrity.level}`, title: c.integrity.messages.join(" ") }, c.integrity.level === "alert" ? "  ⚠ CHECK PHOTO" : "  ⚠ code") : null),
     el("span", { class: `chip ${aiSays || c.status}` }, STATUS_LABEL[c.status] || c.status,
       c.ai_suggestion && c.status === "manual_review" ? ` · AI: ${STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion}` : "")));
   const d = el("div", { class: "check-detail" },
@@ -240,6 +250,10 @@ function renderCheck(c, isOpen) {
     c.expected_value ? el("div", {}, el("b", {}, "Expected: "), c.expected_value) : null,
     c.observed_value ? el("div", {}, el("b", {}, "Observed: "), c.observed_value) : null,
     c.reason ? el("div", {}, el("b", {}, "Reason: "), c.reason) : null,
+    flagged ? el("div", { class: `integrity ${c.integrity.level}` }, el("b", {}, c.integrity.level === "alert" ? "Possible wrong photo: " : "Photo not confirmed: "),
+      c.integrity.messages.join(" "), isVendor() ? " Take the photo again with the code slip next to the garment." : "") : null,
+    c.integrity && !flagged ? el("div", { class: "integrity ok" }, el("b", {}, "Same garment: "),
+      c.integrity.same_garment === "yes" ? "session code seen, matches the garment of check 1" : "session code seen") : null,
     // the AI's own verdict + how sure it is of THAT verdict (92% on "Fail" = 92% sure it is not OK)
     c.ai_suggestion && c.status === "manual_review"
       ? el("div", {}, el("b", {}, "AI suggests: "), el("span", { class: `chip ${c.ai_suggestion}` }, STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion),

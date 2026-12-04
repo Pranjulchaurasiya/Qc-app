@@ -16,7 +16,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
 from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ResetIn, ReviewIn, VideoTokenOut
-from app.services import alerts, autopilot, jobs, po_data, rca, report, sample_features, storage, uploads, video
+from app.services import alerts, autopilot, integrity, jobs, po_data, rca, report, sample_features, storage, uploads, video
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence, reset_check
 from app.services.verification import CheckInputs, applicable_references, required_inputs
@@ -31,6 +31,7 @@ def _check_out(c: CheckResult, insp: Inspection, with_rca: bool = True) -> Check
         "input_fields": required_inputs(insp, c.check_no), "evidence_count": len(c.evidence),
         "evidence_ids": [e.id for e in c.evidence],
         "ai_rca": rca.latest(c) if with_rca else None,
+        "integrity": integrity.latest(c) if with_rca else None,
         "ai_suggestion": _suggestion(c) if with_rca else None})
 
 
@@ -69,7 +70,7 @@ def start_inspection(body: InspectionCreate, db: Session = Depends(get_db), user
     if previous and previous.status in (InspectionStatus.IN_PROGRESS, InspectionStatus.SUBMITTED):
         raise HTTPException(409, f"Inspection {previous.id} is still open for this PO/color/size")
     insp = Inspection(po_id=po.id, vendor_user_id=user.id, color_name=color, size=body.size,
-                      inspection_type=body.inspection_type,
+                      inspection_type=body.inspection_type, session_code=integrity.new_code(),
                       parent_inspection_id=previous.id if previous and previous.status == InspectionStatus.REINSPECTION else None,
                       checks=[CheckResult(check_no=c.no) for c in CHECKLIST])
     db.add(insp)
