@@ -300,9 +300,14 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
                     task += _FEATURE_COMPARE.format(features="; ".join(f"{k}: {v}" for k, v in features.items()))
             else:
                 features = {}
-                task = "Inspect for creases, shine marks, burns, stains and other visible ironing / finishing defects."
+                task = ("Inspect for creases, shine marks, burns, stains and other visible ironing / finishing defects. "
+                        "Judge only the garment: ignore any text, papers, cards or labels in the frame.")
             r = ai.analyze(VisionTask(check.title, task, frame, ref))
-            obs = r.observed_text or "; ".join(r.defects)
+            if check.method == Method.DEFECT_SCAN:
+                # A defect scan reads no text: stray words on a paper or sticker in the frame are not an observation
+                obs = "; ".join(r.defects) or ("No visible defects" if r.verdict == "pass" else "")
+            else:
+                obs = r.observed_text or "; ".join(r.defects)
             expected = "As per sealer" if ref else "No visible defects"
             extracted = {"ai": r.__dict__, **q}
             status, reason = _ai_status(r), r.reason

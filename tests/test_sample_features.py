@@ -137,3 +137,24 @@ def test_qc_sees_the_ai_suggestion_with_its_confidence(client, monkeypatch):
     qc = login(client, "qc", "qc123")
     chk = next(c for c in client.get(f"/api/inspections/{iid}", headers=qc).json()["checks"] if c["check_no"] == 16)
     assert chk["status"] == "manual_review" and chk["ai_suggestion"] == "fail" and chk["confidence"] == 0.92
+
+
+# ---------- check 16: Observed is the defects, never stray text read in the frame (phone test 2026-12-04) ----------
+
+def _ironing(monkeypatch, verdict, text, defects):
+    tasks = []
+    monkeypatch.setattr(verification, "get_provider", lambda: SimpleNamespace(
+        analyze=lambda task: tasks.append(task.instruction) or AIResult(verdict, 0.92, text, "checked", defects)))
+    insp = SimpleNamespace(po=SimpleNamespace(packing_norms={}), size="M", color_name="OFF_WHITE")
+    return run_check(None, insp, BY_NO[16], textured_jpeg(), CheckInputs()), tasks[0]
+
+
+def test_ironing_shows_the_defects_not_text_read_on_a_paper(monkeypatch):
+    out, task = _ironing(monkeypatch, "fail", "MEASUREMENT\nCOMMENT", ["wrinkles across the front panels"])
+    assert out.observed == "wrinkles across the front panels"
+    assert "ignore any text" in task and out.suggestion == CheckStatus.FAIL
+
+
+def test_ironing_pass_without_defects_says_so(monkeypatch):
+    out, _ = _ironing(monkeypatch, "pass", "PO 5100213434", [])
+    assert out.observed == "No visible defects"
