@@ -279,12 +279,19 @@ function renderCheck(c, isOpen) {
     } }, "Reset") : null;
     d.append(el("div", { class: "review-row" }, comment, btn("pass", "pass", "Pass"), btn("fail", "fail", "Fail"), btn("manual_review", "review", "Review"), reset));
   }
+  // QC: opening a check only shows its details. Sending the vendor there is this explicit button (a plain click used
+  // to send "goto", so the agent restarted that check and its photo countdown - phone test 2026-12-04).
+  if (S.mode === "live" && S.role === "qc" && S.insp.status === "in_progress") {
+    d.append(el("div", { class: "review-row" }, el("button", { class: "ghost", title: "The AI agent asks the vendor to show this check now",
+      onclick: (ev) => { ev.stopPropagation(); sendMsg({ type: "goto", check_no: c.check_no }); log(`Asked the vendor for check ${c.check_no}`); } },
+      "Ask vendor for this check")));
+  }
   li.append(d);
   li.addEventListener("click", () => {
     li.classList.toggle("open");
-    if (S.insp.status !== "in_progress" || !(isVendor() || S.role === "qc")) return;
+    if (S.insp.status !== "in_progress" || !isVendor()) return;
     if (S.mode === "live") { sendMsg({ type: "goto", check_no: c.check_no }); log(`Asked agent to go to check ${c.check_no}`); }
-    else if (S.mode === "local" && isVendor()) selectCheck(c.check_no);
+    else if (S.mode === "local") selectCheck(c.check_no);
   });
   return li;
 }
@@ -533,7 +540,10 @@ function onAgentMessage(m, participant) {
       for (const li of document.querySelectorAll(".check")) li.classList.toggle("current", +li.dataset.no === m.check_no);
       log(`Check ${m.check_no}: ${m.title}`);
       break;
-    case "countdown": if (isVendor()) refocus(); countdown(m.seconds, "Hold it steady – photo in"); break;
+    case "countdown":   // the photo countdown is for the vendor holding the garment; QC only gets a log line
+      if (isVendor()) { refocus(); countdown(m.seconds, "Hold it steady – photo in"); }
+      else log(`Check ${m.check_no ?? "-"}: taking the photo in ${m.seconds} s`);
+      break;
     case "waiting_for_input": flash("Enter the reading below, then keep it on camera", "info", 6000); break;
     case "reshow": flash(`Show again: ${m.reason}`, "warn", 5000); log(`Reshow check ${m.check_no}: ${m.reason}`); break;
     case "result":
