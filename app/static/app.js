@@ -226,11 +226,14 @@ function renderInspection() {
   if (S.mode === "local" && isVendor() && S.current === null) selectCheck(firstPending());
 }
 function renderCheck(c, isOpen) {
-  const li = el("li", { class: `check${c.check_no === S.current ? " current" : ""}${isOpen ? " open" : ""}`, "data-no": c.check_no });
+  // green for a pass, light red for a fail - also when it is the AI's suggestion still waiting for QC
+  const aiSays = c.status === "manual_review" && ["pass", "fail"].includes(c.ai_suggestion) ? c.ai_suggestion : null;
+  const tone = ["pass", "fail"].includes(c.status) ? c.status : aiSays;
+  const li = el("li", { class: `check${tone ? " tone-" + tone : ""}${c.check_no === S.current ? " current" : ""}${isOpen ? " open" : ""}`, "data-no": c.check_no });
   li.append(el("div", { class: "check-top" },
     el("span", { class: "check-no" }, c.check_no),
     el("span", { class: "check-title" }, c.title, c.critical ? el("span", { class: "crit" }, "  CRITICAL") : null),
-    el("span", { class: `chip ${c.status}` }, STATUS_LABEL[c.status] || c.status,
+    el("span", { class: `chip ${aiSays || c.status}` }, STATUS_LABEL[c.status] || c.status,
       c.ai_suggestion && c.status === "manual_review" ? ` · AI: ${STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion}` : "")));
   const d = el("div", { class: "check-detail" },
     el("div", {}, el("b", {}, "Show: "), c.instruction),

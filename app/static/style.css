@@ -98,6 +98,8 @@ h1 { margin-top: 0; font-size: 22px; } h2 { font-size: 18px; margin: 18px 0 10px
 .checklist { list-style: none; margin: 0; padding: 0; }
 .check { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px; padding: 8px 10px; cursor: pointer; }
 .check.current { border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 25%, transparent); }
+.check.tone-pass { background: var(--pass-bg); border-color: color-mix(in srgb, var(--pass) 40%, var(--line)); }
+.check.tone-fail { background: var(--fail-bg); border-color: color-mix(in srgb, var(--fail) 40%, var(--line)); }
 .check:hover, .check:focus-within { background: var(--hover-bg); border-color: color-mix(in srgb, var(--brand) 35%, var(--line)); }
 .check { transition: background-color .12s, border-color .12s; }
 .check-top { display: flex; align-items: center; gap: 8px; }
