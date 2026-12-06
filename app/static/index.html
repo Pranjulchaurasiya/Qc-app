@@ -99,6 +99,7 @@
         <div class="video-wrap">
           <video id="cam" autoplay playsinline muted></video>
           <div id="video-placeholder" class="video-placeholder">Camera off</div>
+          <div id="guide-box" class="guide-box" hidden></div><!-- vendor: where to hold the item -->
           <div id="flash" class="flash" hidden></div>
           <div id="focus-ring" class="focus-ring" hidden></div>
         </div>
@@ -109,11 +110,12 @@
         </div>
 
         <div class="controls" id="vendor-controls">
-          <button id="btn-capture" class="primary big">Capture now</button>
+          <button id="btn-capture" class="primary big">Take photo</button>
           <button id="btn-skip" class="ghost">Skip check</button>
           <button id="btn-help" class="ghost">Ask QC for help</button>
           <button id="btn-camera" class="ghost">Switch camera</button>
         </div>
+        <div id="last-result" class="last-result" hidden></div><!-- vendor: what happened to the last photo -->
         </div>
 
         <form id="readings-form" class="card readings" hidden>
@@ -132,9 +134,10 @@
         <div class="card">
           <div class="checklist-head">
             <strong>Checklist</strong>
-            <span class="small muted">tap a check to jump to it</span>
+            <span class="small muted" id="checklist-hint">tap a check to jump to it</span>
           </div>
           <ol id="checklist" class="checklist"></ol>
+          <div id="qc-review" class="qc-review" hidden></div><!-- QC / approver: decision queue + the open check -->
         </div>
 
         <div class="card" id="ref-upload" hidden>

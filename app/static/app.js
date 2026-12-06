@@ -10,6 +10,16 @@ const S = {
   facing: "environment", readings: {}, drafts: {}, poll: null,
 };
 const STATUS_LABEL = { pending: "Pending", pass: "Pass", fail: "Fail", manual_review: "Review" };
+// The vendor sees plain words and one small mark per check, no coloured rows (user request 2026-12-07).
+// QC keeps Pass / Fail / Review and the green / light-red rows.
+const RETRY_RE = /^(Reshow|Unable to read)/;
+function vendorStatus(c) {
+  if (c.status === "pass") return { key: "done", mark: "✓", label: "Done" };
+  if (c.status === "fail") return { key: "notok", mark: "✕", label: "Not OK" };
+  if (c.status === "manual_review") return RETRY_RE.test(c.reason || "") ? { key: "retake", mark: "↻", label: "Retake" }
+    : { key: "qc", mark: "◷", label: "With QC" };
+  return { key: "todo", mark: "○", label: "To do" };
+}
 const FIELD_LABEL = { weight_g: "Weight (g)", gsm: "GSM", supplier_code: "Supplier code" };
 
 /* ---------------- helpers ---------------- */
@@ -179,7 +189,7 @@ function leaveInspection() {
   if (S.room) { S.room.disconnect(); S.room = null; }
   if (S.stream) { S.stream.getTracks().forEach((t) => t.stop()); S.stream = null; }
   const v = $("#cam"); if (v) v.srcObject = null;
-  $("#banner").hidden = true; $("#readings-form").hidden = true; $("#flash").hidden = true; $("#zoom-row").hidden = true;
+  $("#banner").hidden = true; $("#readings-form").hidden = true; $("#last-result").hidden = true; $("#guide-box").hidden = true; $("#flash").hidden = true; $("#zoom-row").hidden = true;
   $("#video-placeholder").hidden = false; $("#video-placeholder").textContent = "Camera off";
   S.insp = null; S.mode = null;
 }
@@ -194,6 +204,7 @@ async function refresh(id) {
 }
 function renderInspection() {
   const i = S.insp;
+  document.body.dataset.role = S.role;   // role-specific styles (vendor screen is plainer than QC's)
   const meta = $("#insp-meta"); meta.replaceChildren();
   for (const [k, v] of [["Inspection", `#${i.id}`], ["PO", i.po_number], ["ASN", i.asn_number || "-"], ["Article", i.article_number],
     ["Color", i.color_name], ["Size", i.size], ["Vendor", i.vendor_code], ["Type", i.inspection_type.replaceAll("_", " ")]]) {
@@ -208,18 +219,35 @@ function renderInspection() {
         : "The vendor keeps this code on a slip in every photo."));
   }
   const done = i.checks.filter((c) => c.status !== "pending").length;
+  if (isVendor()) {   // short summary instead of the "tap a check" hint
+    const n = { done: 0, fix: 0, todo: 0 };
+    for (const c of i.checks) { const k = vendorStatus(c).key; n[k === "todo" ? "todo" : k === "done" || k === "qc" ? "done" : "fix"]++; }
+    $("#checklist-hint").textContent = `${n.done} done · ${n.fix} to redo · ${n.todo} to do`;
+  } else $("#checklist-hint").textContent = isReviewer() ? "" : "tap a check to jump to it";
+  // QC presses the same button to take the photo from the vendor's live camera; asking QC for help is vendor-only
+  $("#btn-capture").textContent = isVendor() ? "Take photo" : "Take photo from vendor's camera";
+  $("#btn-help").hidden = !isVendor();
+  $("#btn-skip").textContent = isVendor() ? "Skip" : "Skip check";   // short words: three buttons fit one phone row
+  $("#btn-help").textContent = "Ask QC";
   $("#progress-bar").style.width = `${(done / i.checks.length) * 100}%`;
   $("#progress-text").textContent = `${done} of ${i.checks.length} checks completed`;
   const sc = $("#status-chip"); sc.className = `chip ${i.status}`; sc.textContent = i.status.replaceAll("_", " ");
 
   const ol = $("#checklist");
+  // QC / approver: a decision queue and one open check instead of the plain list (user request 2026-12-07).
+  // Compact beside the live video; wide (no video) once the call is over.
+  const review = isReviewer();
+  $("#view-insp").classList.toggle("qc-live", review && S.mode === "live");
+  $("#view-insp").classList.toggle("qc-wide", review && S.mode !== "live");
+  ol.hidden = review; $("#qc-review").hidden = !review;
+  if (review) renderReview();
   const open = new Set([...ol.querySelectorAll(".check.open")].map((x) => +x.dataset.no));
   // the 5 s poll rebuilds the list: remember which QC comment box had focus so typing isn't interrupted
   const focused = document.activeElement?.closest?.(".review-row") ? document.activeElement : null;
   const focusNo = focused ? +focused.closest(".check").dataset.no : null;
   const caret = focused ? [focused.selectionStart, focused.selectionEnd] : null;
   ol.replaceChildren();
-  for (const c of i.checks) ol.append(renderCheck(c, open.has(c.check_no)));
+  if (!review) for (const c of i.checks) ol.append(renderCheck(c, open.has(c.check_no)));
   if (focusNo !== null) {
     const input = ol.querySelector(`.check[data-no="${focusNo}"] .review-row input`);
     if (input) { input.focus(); input.setSelectionRange(...caret); }
@@ -233,17 +261,144 @@ function renderInspection() {
 
   if (S.mode === "local" && isVendor() && S.current === null) selectCheck(firstPending());
 }
+/* ---------------- QC review panel ---------------- */
+const QC_GROUPS = [["decide", "To decide"], ["fail", "Failed"], ["pending", "Not captured yet"], ["pass", "Passed"]];
+function qcGroup(c) { return c.status === "manual_review" ? "decide" : c.status; }
+function qcAiPill(c) {
+  if (c.status !== "manual_review") return el("span", { class: `qc-state ${c.status}` }, STATUS_LABEL[c.status] || c.status);
+  if (["pass", "fail"].includes(c.ai_suggestion)) return el("span", { class: `qc-pill ${c.ai_suggestion}` }, `AI: ${STATUS_LABEL[c.ai_suggestion]}`);
+  return el("span", { class: "qc-pill unsure" }, RETRY_RE.test(c.reason || "") ? "Reshow" : "AI unsure");
+}
+async function qcReview(c, status, comment) {
+  try {
+    await api(`/inspections/${S.insp.id}/checks/${c.check_no}/review`, { method: "POST",
+      json: { status, comment, corrective_action: status === "fail" ? comment : "" } });
+    log(`QC marked check ${c.check_no} ${STATUS_LABEL[status]}`);
+    delete S.drafts[c.check_no];
+    S.qcOpen = null;   // move on to the next check that needs a decision
+    await refresh();
+  } catch (e) { toast(e.message); }
+}
+async function qcRetake(c, comment) {
+  if (!confirm(`Ask the vendor to show check ${c.check_no} again? Its result is cleared; the old photo stays in the audit trail.`)) return;
+  try {
+    await api(`/inspections/${S.insp.id}/checks/${c.check_no}/reset`, { method: "POST", json: { reason: comment } });
+    log(`QC asked for check ${c.check_no} again`);
+    delete S.drafts[c.check_no];
+    if (S.mode === "live") sendMsg({ type: "goto", check_no: c.check_no });   // the agent asks the vendor right away
+    await refresh();
+  } catch (e) { toast(e.message); }
+}
+function renderReview() {
+  const box = $("#qc-review"), i = S.insp, live = S.mode === "live";
+  const focused = document.activeElement?.id === "qc-comment" ? document.activeElement : null;
+  const caret = focused ? [focused.selectionStart, focused.selectionEnd] : null;
+  const groups = Object.fromEntries(QC_GROUPS.map(([k]) => [k, i.checks.filter((c) => qcGroup(c) === k)]));
+  if (!checkByNo(S.qcOpen ?? -1)) S.qcOpen = null;
+  if (S.qcOpen === null) S.qcOpen = (groups.decide[0] || groups.fail[0] || {}).check_no ?? null;
+  S.qcFold = S.qcFold || {};
+
+  const counts = el("div", { class: "qc-counts" },
+    ...[["pass", "passed"], ["decide", "to decide"], ["fail", "failed"], ["pending", "not captured"]].map(([k, w]) =>
+      el("span", { class: `qc-count ${k}` }, el("b", {}, groups[k].length), ` ${w}`)));
+
+  const queue = el("div", { class: "qc-queue" }), folds = el("div", { class: "qc-queue" });
+  for (const [k, title] of QC_GROUPS) {
+    const list = groups[k];
+    if (!list.length) continue;
+    const rows = list.map((c) => el("div", { class: `qc-row g-${k}${c.check_no === S.qcOpen ? " open" : ""}`, role: "button", tabindex: "0",
+      onclick: () => { S.qcOpen = c.check_no; renderReview(); },
+      onkeydown: (ev) => { if (ev.key === "Enter") { S.qcOpen = c.check_no; renderReview(); } } },
+      el("span", { class: "qc-no" }, c.check_no), el("span", { class: "qc-title" }, c.title), qcAiPill(c)));
+    const foldable = k === "pass" || k === "pending" || (live && k === "fail");
+    if (!foldable) { queue.append(el("div", { class: "qc-group-title" }, title), ...rows); continue; }
+    const det = el("details", { class: "qc-fold" }, el("summary", {}, `${title}: ${list.length}`), ...rows);
+    const start = S.qcFold[k] ?? !live;       // open after the call, folded beside the live video
+    det.open = start;
+    det.addEventListener("toggle", () => { if (det.open !== start) S.qcFold[k] = det.open; });   // only a click counts
+    folds.append(det);
+  }
+  const detail = qcDetail(checkByNo(S.qcOpen ?? -1), live);
+  // beside the live video: the open check right under "To decide", the folded lists after it
+  box.replaceChildren(counts, live ? el("div", { class: "qc-layout" }, queue, detail, folds)
+    : el("div", { class: "qc-layout" }, el("div", {}, queue, folds), detail));
+
+  if (focused) {
+    const input = $("#qc-comment");
+    if (input) { input.focus(); input.setSelectionRange(...caret); }
+  }
+}
+function qcDetail(c, live) {
+  if (!c) return el("div", { class: "qc-detail empty" }, "Nothing waiting for a decision.");
+  const editable = ["in_progress", "submitted"].includes(S.insp.status);
+  const d = el("div", { class: "qc-detail" },
+    el("div", { class: "qc-detail-head" }, el("span", {}, `${c.check_no} · ${c.title}`), c.critical ? el("span", { class: "crit" }, "critical") : null));
+  if (c.status === "pending") {
+    d.append(el("div", { class: "small muted" }, "Not captured yet. ", el("b", {}, "Show: "), c.instruction));
+  } else {
+    const photo = el("div", {}, el("div", { class: "qc-cap" }, "Vendor's photo"),
+      (c.evidence_ids || []).length ? evidenceStrip(c.evidence_ids.slice(-1)) : el("div", { class: "small muted" }, "No photo"));
+    const ref = refBox(c.check_no);
+    d.append(el("div", { class: "qc-media" }, photo, el("div", {}, el("div", { class: "qc-cap" }, "Approved / expected"),
+      ref || el("div", { class: "small muted" }, "No reference for this check"))));
+    d.append(el("div", { class: "qc-kv" },
+      c.expected_value ? el("div", {}, el("span", { class: "muted" }, "Expected "), c.expected_value) : null,
+      c.observed_value ? el("div", {}, el("span", { class: "muted" }, "Read "), c.observed_value) : null,
+      c.reason ? el("div", {}, el("span", { class: "muted" }, "Why "), c.reason) : null));
+    if (c.ai_suggestion && c.status === "manual_review") {
+      d.append(el("div", { class: "qc-ai" }, el("b", {}, `AI suggests ${STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion}`),
+        c.confidence != null ? ` · ${Math.round(c.confidence * 100)}% sure` : ""));
+    } else if (c.ai_status && c.ai_status !== c.status) {
+      d.append(el("div", { class: "qc-ai" }, `System said ${STATUS_LABEL[c.ai_status]}; QC changed it to ${STATUS_LABEL[c.status]}.`));
+    }
+    if (c.integrity) {
+      const bad = c.integrity.level !== "ok";
+      d.append(el("div", { class: `qc-integrity ${c.integrity.level}` }, bad ? `⚠ ${c.integrity.messages.join(" ")}`
+        : c.integrity.same_garment === "yes" ? "✓ Same garment as check 1, new photo" : "✓ New photo"));
+    }
+    if (c.corrective_action) d.append(el("div", { class: "small" }, el("span", { class: "muted" }, "Corrective action "), c.corrective_action));
+    if (c.reviewer_comment) d.append(el("div", { class: "small" }, el("span", { class: "muted" }, "QC comment "), c.reviewer_comment));
+  }
+
+  if (editable && c.status !== "pending") {
+    const comment = el("input", { id: "qc-comment", placeholder: "Comment or corrective action", value: S.drafts[c.check_no] || "" });
+    comment.addEventListener("input", () => { S.drafts[c.check_no] = comment.value; });   // survives the 5 s refresh
+    const btn = (label, cls, fn) => el("button", { class: cls, onclick: (ev) => { ev.stopPropagation(); fn(); } }, label);
+    const other = (s) => (s === "pass" ? "fail" : "pass");
+    const buttons = [];
+    const ai = c.status === "manual_review" && ["pass", "fail"].includes(c.ai_suggestion) ? c.ai_suggestion : null;
+    if (ai) {
+      buttons.push(btn(live ? "Agree" : `Agree: ${STATUS_LABEL[ai]}`, "primary", () => qcReview(c, ai, comment.value)));
+      buttons.push(btn(live ? "Change" : `Change to ${STATUS_LABEL[other(ai)]}`, "", () => qcReview(c, other(ai), comment.value)));
+    } else if (c.status === "manual_review") {
+      buttons.push(btn("Pass", "", () => qcReview(c, "pass", comment.value)), btn("Fail", "", () => qcReview(c, "fail", comment.value)));
+    } else {
+      buttons.push(btn(`Change to ${STATUS_LABEL[other(c.status)]}`, "", () => qcReview(c, other(c.status), comment.value)));
+      if (!live) buttons.push(btn("Back to review", "ghost", () => qcReview(c, "manual_review", comment.value)));
+    }
+    if (S.insp.status === "in_progress") buttons.push(btn(live ? "Retake" : "Retake photo", "ghost", () => qcRetake(c, comment.value)));
+    d.append(comment, el("div", { class: "qc-buttons" }, ...buttons));
+  }
+  if (live && S.insp.status === "in_progress") {
+    d.append(el("button", { class: "ghost small qc-ask", onclick: () => { sendMsg({ type: "goto", check_no: c.check_no }); log(`Asked the vendor for check ${c.check_no}`); } },
+      "Ask vendor for this check"));
+  }
+  return d;
+}
 function renderCheck(c, isOpen) {
   // green for a pass, light red for a fail - also when it is the AI's suggestion still waiting for QC
   const aiSays = c.status === "manual_review" && ["pass", "fail"].includes(c.ai_suggestion) ? c.ai_suggestion : null;
   const tone = ["pass", "fail"].includes(c.status) ? c.status : aiSays;
   const flagged = c.integrity && c.integrity.level !== "ok";   // session code missing / maybe another garment
-  const li = el("li", { class: `check${tone ? " tone-" + tone : ""}${c.check_no === S.current ? " current" : ""}${isOpen ? " open" : ""}`, "data-no": c.check_no });
+  const vs = isVendor() ? vendorStatus(c) : null;
+  const li = el("li", { class: `check${vs ? " vstatus-" + vs.key : tone ? " tone-" + tone : ""}${c.check_no === S.current ? " current" : ""}${isOpen ? " open" : ""}`, "data-no": c.check_no });
   li.append(el("div", { class: "check-top" },
     el("span", { class: "check-no" }, c.check_no),
     el("span", { class: "check-title" }, c.title, c.critical ? el("span", { class: "crit" }, "  CRITICAL") : null,
       flagged ? el("span", { class: `integrity-mark ${c.integrity.level}`, title: c.integrity.messages.join(" ") }, c.integrity.level === "alert" ? "  ⚠ CHECK PHOTO" : "  ⚠ photo") : null),
-    el("span", { class: `chip ${aiSays || c.status}` }, STATUS_LABEL[c.status] || c.status,
+    vs ? el("span", { class: `vstatus ${vs.key}` }, el("span", { class: "vmark", "aria-hidden": "true" }, c.check_no === S.current && vs.key === "todo" ? "→" : vs.mark),
+           c.check_no === S.current && vs.key === "todo" ? "Now" : vs.label)
+      : el("span", { class: `chip ${aiSays || c.status}` }, STATUS_LABEL[c.status] || c.status,
       c.ai_suggestion && c.status === "manual_review" ? ` · AI: ${STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion}` : "")));
   const d = el("div", { class: "check-detail" },
     el("div", {}, el("b", {}, "Show: "), c.instruction),
@@ -415,11 +570,23 @@ const checkByNo = (no) => S.insp.checks.find((c) => c.check_no === no);
 
 function setBanner(no, title, text) {
   $("#banner").hidden = no === null;
-  $("#banner-no").textContent = no ?? "";
+  const step = typeof no === "number" && S.insp;
+  $("#banner-no").textContent = isVendor() && step ? `Check ${no} of ${S.insp.checks.length}` : (no ?? "");
+  $("#guide-box").hidden = !(isVendor() && step && S.mode && S.mode !== "closed");
   $("#banner-title").textContent = title || "";
   // Close-up checks: a phone cannot focus nearer than ~10-15 cm - closer makes it blurrier, not bigger
   const tip = isVendor() && /close up/i.test(text || "") ? "  Hold it about 15 cm away – use Zoom or tap the video to focus." : "";
   $("#banner-text").textContent = (text || "") + tip;
+}
+function lastResult(no, title, status, reason) {
+  // vendor: one quiet line under the buttons saying what happened to the last photo
+  const box = $("#last-result");
+  if (!isVendor()) { box.hidden = true; return; }
+  const vs = vendorStatus({ status, reason });
+  const said = { done: "photo accepted", qc: "photo sent to QC", retake: "show it again", notok: "not OK", todo: "" }[vs.key];
+  box.className = `last-result ${vs.key}`;
+  box.replaceChildren(el("span", { class: "vmark", "aria-hidden": "true" }, vs.mark), ` Check ${no}, ${title}: ${said}`);
+  box.hidden = false;
 }
 function renderReadings(no, fields) {
   const form = $("#readings-form");
@@ -552,6 +719,7 @@ function onAgentMessage(m, participant) {
       setBanner(m.check_no, m.title, m.instruction + (m.attempt > 1 ? `  (try ${m.attempt})` : ""));
       renderReadings(m.check_no, m.input_fields);
       for (const li of document.querySelectorAll(".check")) li.classList.toggle("current", +li.dataset.no === m.check_no);
+      if (isVendor() && S.insp) renderInspection();   // the vendor's row marker says "Now" at once
       log(`Check ${m.check_no}: ${m.title}`);
       break;
     case "countdown":   // the photo countdown is for the vendor holding the garment; QC only gets a log line
@@ -562,6 +730,7 @@ function onAgentMessage(m, participant) {
     case "reshow": flash(`Show again: ${m.reason}`, "warn", 5000); log(`Reshow check ${m.check_no}: ${m.reason}`); break;
     case "result":
       flash(`${m.title}: ${STATUS_LABEL[m.status] || m.status}${m.reason ? " – " + m.reason : ""}`, m.status, 5000);
+      lastResult(m.check_no, m.title, m.status, m.reason);
       log(`Check ${m.check_no} → ${STATUS_LABEL[m.status] || m.status}. ${m.reason || ""}`);
       refresh().catch(() => {});
       break;
@@ -665,6 +834,7 @@ async function openLocalCamera() {
 function selectCheck(no) {
   S.current = no;
   for (const li of document.querySelectorAll(".check")) li.classList.toggle("current", +li.dataset.no === no);
+  if (no !== null && isVendor() && S.insp) renderInspection();   // "Now" at once (not for null: renderInspection would select again, forever)
   if (no === null) { setBanner("✓", "All checks captured", "Review results and submit the inspection"); renderReadings(null, []); return; }
   const c = checkByNo(no);
   setBanner(no, c.title, c.instruction);
@@ -696,6 +866,7 @@ async function captureLocal() {
     const retry = res.status === "manual_review" && /^(Reshow|Unable to read)/.test(res.reason);
     flash(`${res.title}: ${STATUS_LABEL[res.status]}${res.reason ? " – " + res.reason : ""}`, retry ? "warn" : res.status, 5000);
     log(`Check ${no} → ${STATUS_LABEL[res.status]}. ${res.reason}`);
+    lastResult(no, res.title, res.status, res.reason);
     await refresh();
     if (!retry) selectCheck(firstPending());
   } catch (e) { toast(e.message); flash(e.message, "fail"); }
