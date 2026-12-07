@@ -673,6 +673,14 @@ function setBanner(no, title, text) {
   const tip = isVendor() && /close up/i.test(text || "") ? "  Hold it about 15 cm away – use Zoom or tap the video to focus." : "";
   $("#banner-text").textContent = (text || "") + tip;
 }
+function resultTone(status, suggestion) {
+  // the AI's own Pass / Fail colours the message even while QC still has to confirm it (green / red, not yellow)
+  return status === "manual_review" && ["pass", "fail"].includes(suggestion) ? suggestion : status;
+}
+function resultText(status, suggestion) {
+  if (status === "manual_review" && ["pass", "fail"].includes(suggestion)) return `AI: ${STATUS_LABEL[suggestion]} – QC to confirm`;
+  return STATUS_LABEL[status] || status;
+}
 function lastResult(no, title, status, reason) {
   // vendor: one quiet line under the buttons saying what happened to the last photo
   const box = $("#last-result");
@@ -824,7 +832,7 @@ function onAgentMessage(m, participant) {
     case "waiting_for_input": flash("Enter the reading below, then keep it on camera", "info", 6000); break;
     case "reshow": flash(`Show again: ${m.reason}`, "warn", 5000); log(`Reshow check ${m.check_no}: ${m.reason}`); break;
     case "result":
-      flash(`${m.title}: ${STATUS_LABEL[m.status] || m.status}${m.reason ? " – " + m.reason : ""}`, m.status, 5000);
+      flash(`${m.title}: ${resultText(m.status, m.suggestion)}`, resultTone(m.status, m.suggestion), 5000);
       lastResult(m.check_no, m.title, m.status, m.reason);
       log(`Check ${m.check_no} → ${STATUS_LABEL[m.status] || m.status}. ${m.reason || ""}`);
       refresh().catch(() => {});
@@ -959,7 +967,8 @@ async function captureLocal() {
   try {
     const res = await api(`/inspections/${S.insp.id}/checks/${no}/evidence`, { method: "POST", body: fd });
     const retry = res.status === "manual_review" && /^(Reshow|Unable to read)/.test(res.reason);
-    flash(`${res.title}: ${STATUS_LABEL[res.status]}${res.reason ? " – " + res.reason : ""}`, retry ? "warn" : res.status, 5000);
+    flash(retry ? `${res.title}: ${res.reason}` : `${res.title}: ${resultText(res.status, res.ai_suggestion)}`,
+      retry ? "warn" : resultTone(res.status, res.ai_suggestion), 5000);
     log(`Check ${no} → ${STATUS_LABEL[res.status]}. ${res.reason}`);
     lastResult(no, res.title, res.status, res.reason);
     await refresh();

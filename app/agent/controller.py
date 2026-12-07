@@ -197,8 +197,10 @@ class InspectionController:
         with self.session_factory() as db:
             insp = db.get(Inspection, self.inspection_id)
             chk = record_evidence(db, insp, no, jpeg, inputs, source="live_agent")
+            newest = chk.evidence[-1] if chk.evidence else None
+            suggestion = (((newest.extracted or {}).get("outcome") or {}).get("suggestion")) if newest else None
             return {"status": chk.status, "reason": chk.reason, "observed": chk.observed_value,
-                    "expected": chk.expected_value, "confidence": chk.confidence,
+                    "expected": chk.expected_value, "confidence": chk.confidence, "suggestion": suggestion,
                     "summary": summarize(insp)}
 
     # ---------- main loop ----------
@@ -319,7 +321,7 @@ class InspectionController:
                 await self.messenger.send({"type": "reshow", "check_no": no, "reason": result["reason"]})
                 continue
             await self.messenger.send({"type": "result", "check_no": no, "title": d.title, **{
-                k: result[k] for k in ("status", "reason", "observed", "expected", "confidence")},
+                k: result[k] for k in ("status", "reason", "observed", "expected", "confidence", "suggestion")},
                 "progress": result["summary"]["progress"]})
             return True
         return True

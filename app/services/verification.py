@@ -10,7 +10,7 @@ from app.checklist import BY_NO, CheckDef, Method, input_fields
 from app.core.config import settings
 from app.models import CheckStatus, Inspection, NominatedVendor, ReferenceAsset
 from app.services import barcode, imaging, po_data, sample_features, storage
-from app.services.ai_vision import AIResult, VisionTask, get_provider
+from app.services.ai_vision import AIResult, MockProvider, NotConfiguredProvider, VisionTask, get_provider
 from app.services.decision import from_ai
 
 INNER_PACK_FIELD = "inner_pack_pcs"   # pieces counted in the opened inner pack (check 15)
@@ -193,6 +193,12 @@ def _manual(expected: str, reason: str, **extra) -> Outcome:
     return Outcome(CheckStatus.MANUAL_REVIEW, None, expected, "", reason, extra)
 
 
+def _looked(ai) -> bool:
+    """True when a real AI looked at the photo - "unsure" then means the item is not visible, so it is shown again.
+    Without an AI every visual check is plain QC review, never a reshow."""
+    return not isinstance(ai, (MockProvider, NotConfiguredProvider))
+
+
 def _ai_status(r: AIResult) -> CheckStatus:
     return from_ai(r.verdict, r.confidence)
 
@@ -256,10 +262,22 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
                 "reference. Ignore the background, table, cards, notes, fabric swatches, other items and differences in "
                 "brightness, exposure or white balance of the camera. verdict \"pass\" if it is the same shade, \"fail\" "
                 "only if it is clearly a different color or shade, \"unsure\" if the garment is not clearly visible."
+                " If the live frame clearly shows a different kind of garment than the reference (for example a top"
+                " instead of trousers), verdict \"fail\" and put \"different garment\" in defects."
                 + (f" The sample's color is: {color}." if color else "")
                 + " Put the garment color you see in observed_text."), frame, ref))
             measured["ai"] = r.__dict__
             expected = f"Same shade as PPS{f' ({color})' if color else ''}"
+            # A photo without the garment (a person, a desk, another object) is not evidence: show it again
+            # (phone test 2026-12-07: a totally different photo only got "color difference not confirmed").
+            if r.verdict == "unsure" and _looked(ai):
+                return _manual(expected, f"Reshow item: the garment is not clearly visible. {r.reason}".strip(),
+                               **measured)
+            if r.verdict == "fail" and any("different garment" in d.lower() for d in r.defects):
+                return Outcome(from_ai("fail", r.confidence), r.confidence, expected,
+                               r.observed_text or "Different garment",
+                               f"Different garment from the approved sample. {r.reason}".strip(), measured,
+                               ai_decided=True)
             seen = f"{r.observed_text}; {obs}" if r.observed_text else obs
             if r.verdict == "pass":
                 return Outcome(from_ai("pass", r.confidence), r.confidence, expected, seen,
@@ -311,6 +329,8 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
             expected = "As per sealer" if ref else "No visible defects"
             extracted = {"ai": r.__dict__, **q}
             status, reason = _ai_status(r), r.reason
+            if r.verdict == "unsure" and _looked(ai):   # item not visible / not clear: the agent asks again
+                reason = f"Reshow item: {r.reason or 'not clearly visible'}"
             if features:
                 expected = "As per sample: " + "; ".join(f"{k.replace('_', ' ').title()} {v}" for k, v in features.items())
                 wrong, unseen = _feature_results(r.observed_text, features)
