@@ -335,6 +335,11 @@ function qcDetail(c, live) {
     el("div", { class: "qc-detail-head" }, el("span", {}, `${c.check_no} · ${c.title}`), c.critical ? el("span", { class: "crit" }, "critical") : null));
   if (c.status === "pending") {
     d.append(el("div", { class: "small muted" }, "Not captured yet. ", el("b", {}, "Show: "), c.instruction));
+    // the approved sample / SRM artwork is shown before the photo too, so QC knows what to look for on the video
+    const ref = refBox(c.check_no);
+    d.append(el("div", { class: "qc-media" }, el("div", {}, el("div", { class: "qc-cap" }, "Vendor's photo"),
+      el("div", { class: "small muted" }, "Not taken yet")), el("div", {}, el("div", { class: "qc-cap" }, "Approved / expected"),
+      ref || el("div", { class: "small muted" }, "No reference for this check"))));
   } else {
     const photo = el("div", {}, el("div", { class: "qc-cap" }, "Vendor's photo"),
       (c.evidence_ids || []).length ? evidenceStrip(c.evidence_ids.slice(-1)) : el("div", { class: "small muted" }, "No photo"));
