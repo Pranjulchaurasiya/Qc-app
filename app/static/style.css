@@ -205,7 +205,7 @@ body[data-role="vendor"] .checklist .check.current .check-title { font-weight: 6
 .qc-detail-head .crit { font-size: 12px; }
 .qc-media { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 .qc-cap { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-.qc-media .evidence-strip img { width: 100%; height: 150px; }
+.qc-media .evidence-strip img { width: 100%; height: 190px; object-fit: contain; background: var(--pending-bg); }   /* whole photo, never cropped (a tall phone photo lost its hem) */
 .qc-media .ref-box { margin: 0 !important; }
 .qc-media .ref-box > b { display: none; }
 .qc-media .ref-box .evidence-strip img { width: 100%; max-width: 160px; height: 110px; }
@@ -224,7 +224,7 @@ body[data-role="vendor"] .checklist .check.current .check-title { font-weight: 6
 /* compact: beside the live video */
 .qc-live .qc-detail { padding: 10px; font-size: 13px; }
 .qc-live .qc-detail-head { font-size: 14px; }
-.qc-live .qc-media .evidence-strip img { height: 80px; }
+.qc-live .qc-media .evidence-strip img { height: 150px; }
 .qc-live .qc-media .ref-box .evidence-strip img { height: 64px; }
 .qc-live .qc-media .ref-box .tag-table, .qc-live .qc-media .ref-box > .small, .qc-live .qc-media .ref-box > button { display: none; }   /* the Expected line has these values; full table after the call */
 .qc-live .qc-buttons button { min-width: 0; padding: 7px 6px; font-size: 13px; }
@@ -233,7 +233,7 @@ body[data-role="vendor"] .checklist .check.current .check-title { font-weight: 6
 .qc-wide .insp-body { grid-template-columns: minmax(0, 1fr); }
 .qc-wide .insp-body > .right { order: -1; }
 @media (min-width: 900px) { .qc-wide .qc-layout { grid-template-columns: minmax(0, .85fr) minmax(0, 1.4fr); align-items: start; } }
-.qc-wide .qc-media .evidence-strip img { height: 240px; }
+.qc-wide .qc-media .evidence-strip img { height: 320px; }
 .qc-wide .qc-media .ref-box .evidence-strip img { max-width: 240px; height: 170px; }
 
 /* large preview of a hovered thumbnail (photo or reference) */
