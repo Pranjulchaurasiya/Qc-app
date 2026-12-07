@@ -408,6 +408,47 @@ def _tag_field_same(key: str, expected: str, observed: str) -> bool:
     return _contains(expected, observed)
 
 
+# ---- code checks on the numbers the AI reads (user request 2026-12-07) ------------------------------------------
+# AI models misread or invent single digits on blurry tags (research 2026-12-07; our own test: 85086871 read as
+# 85066871). V2's tag codes are its own 8-digit numbers, not GS1 EANs - most fail the EAN check digit - so a check
+# digit cannot tell a misread. Instead: the barcode decoded from the photo is the truth when there is one, a number
+# one digit away from the PO is a likely misread (show it again, not Fail), and a code of another size of the same
+# PO is named as such.
+
+def _digits(text: str) -> str:
+    return re.sub(r"\D", "", text or "")
+
+
+# Code-like fields where one wrong character is far more likely a misread than another product (blurry tag test
+# 2026-12-07: EAN 85086871 read as 85066871, season A26 as A23). MRP and colour stay strict.
+_NEAR_FIELDS = ("ean", "article", "season", "design_no", "style")
+
+
+def _one_char_off(a: str, b: str) -> bool:
+    """Same length, exactly one letter / digit different - the typical misread (8 -> 6, 6 -> 3)."""
+    a, b = re.sub(r"[^A-Z0-9]", "", (a or "").upper()), re.sub(r"[^A-Z0-9]", "", (b or "").upper())
+    return len(a) == len(b) > 0 and sum(x != y for x, y in zip(a, b)) == 1
+
+
+def _decoded_tag_code(frame: bytes) -> str | None:
+    """The tag's barcode as decoded from the photo itself (exact), or None."""
+    for code in barcode.decode(frame):
+        d = _digits(code)
+        if d and 6 <= len(d) <= 14 and d == code.strip():
+            return d
+    return None
+
+
+def _size_of_code(po, code: str) -> str | None:
+    """Which size of this PO a tag code (barcode or article number) belongs to."""
+    d = _digits(code).lstrip("0")
+    for size, c in (getattr(po, "size_codes", None) or {}).items():
+        for key in ("barcode_number", "taffeta_number", "article_number"):
+            if d and _digits(str(c.get(key) or "")).lstrip("0") == d:
+                return size
+    return None
+
+
 def _parse_tag(text: str) -> dict[str, str]:
     """'SIZE: M | COLOR: WHITE | MRP: 325' -> {"size": "M", "color": "WHITE", "mrp": "325"}; '-' = not read."""
     out = {}
@@ -429,24 +470,53 @@ def _tag_match(insp: Inspection, check: CheckDef, frame: bytes, q: dict, spec: d
         "EAN is the number under the barcode; MRP only the amount. Write '-' for a field not on the tag or not "
         "readable." + READ_ONLY), frame))
     read = _parse_tag(r.observed_text)
+    fixes = []   # what the code checks changed or doubted in the AI's reading, for QC
+    decoded = _decoded_tag_code(frame)
+    if decoded:   # the barcode itself is exact: it decides the EAN, whatever the AI read
+        if read.get("ean") and _digits(read["ean"]).lstrip("0") != decoded.lstrip("0"):
+            fixes.append(f"AI read EAN {read['ean']}, the barcode itself says {decoded}")
+        read["ean"] = decoded
+    for k in ("mrp", "inch_size"):   # must be a number; anything else is not a reading
+        if k in read and _number(read[k]) is None:
+            fixes.append(f"{_TAG_LABEL[k]} '{read.pop(k)}' is not a number - ignored")
+    if spec.get("inch_size") and "size" in read and _number(read["size"]) is not None \
+            and _number(read["size"]) == _number(spec["inch_size"]):
+        read["size"] = spec.get("size", read["size"])   # the SIZE box often shows the inch size: same thing
     wanted = [k for k in _TAG_COMPARED if spec.get(k)]
     expected = " · ".join(f"{_TAG_LABEL[k]} {spec[k]}" for k in wanted)
     observed = " · ".join(f"{_TAG_LABEL.get(k, k)} {v}" for k, v in read.items())
-    extracted = {"ai": r.__dict__, "tag_read": read, "tag_expected": {k: spec[k] for k in wanted}, **q}
+    extracted = {"ai": r.__dict__, "tag_read": read, "tag_expected": {k: spec[k] for k in wanted},
+                 "barcode_decoded": decoded, "number_checks": fixes, **q}
     if r.verdict == "unsure" and not read or "color" not in read:
         return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, observed or r.observed_text,
                        r.reason or "Color name on the tag not readable - show the tag closer.", extracted)
-    wrong = [f"{_TAG_LABEL[k]} on tag '{read[k]}', PO says '{spec[k]}'"
-             for k in wanted if k in read and not _tag_field_same(k, spec[k], read[k])]
+    wrong, doubtful, near = [], [], []
+    for k in wanted:
+        if k not in read or _tag_field_same(k, spec[k], read[k]):
+            continue
+        other = _size_of_code(insp.po, read[k]) if k in ("ean", "article") else None
+        if k in ("ean", "article") and other and other != insp.size:
+            wrong.append(f"{_TAG_LABEL[k]} on tag '{read[k]}' is the code of size {other}, PO size is {insp.size}")
+        elif k in _NEAR_FIELDS and not (k == "ean" and decoded) and _one_char_off(spec[k], read[k]):
+            doubtful.append(f"{_TAG_LABEL[k]} read '{read[k]}' is one character off the PO's '{spec[k]}'")
+            near.append(f"{_TAG_LABEL[k]} on tag '{read[k]}', PO says '{spec[k]}'")
+        else:
+            wrong.append(f"{_TAG_LABEL[k]} on tag '{read[k]}', PO says '{spec[k]}'")
     unread = [_TAG_LABEL[k] for k in wanted if k not in read]
-    extracted["tag_wrong"], extracted["tag_unread"] = wrong, unread
-    if wrong:
+    extracted["tag_wrong"], extracted["tag_unread"], extracted["tag_doubtful"] = wrong, unread, doubtful
+    checks = f" Checks: {'; '.join(fixes)}." if fixes else ""
+    if wrong:   # a clear difference: then the near ones are listed as differences too (likely another tag)
         return Outcome(from_ai("fail", r.confidence), r.confidence, expected, observed,
-                       "Tag differs from PO: " + "; ".join(wrong) + ".", extracted, ai_decided=True)
+                       "Tag differs from PO: " + "; ".join(wrong + near) + "." + checks, extracted, ai_decided=True)
+    if doubtful:   # most likely a misread digit, not another product: ask for the tag again instead of failing
+        return Outcome(CheckStatus.MANUAL_REVIEW, r.confidence, expected, observed,
+                       "Reshow item: " + "; ".join(doubtful) + " - likely misread, show the tag closer." + checks,
+                       extracted)
     checked = len(wanted) - len(unread)
     note = f" Not readable on the photo: {', '.join(unread)} - QC to check by eye." if unread else ""
+    bar = " EAN confirmed by the barcode itself." if decoded else ""
     return Outcome(from_ai("pass", r.confidence), r.confidence, expected, observed,
-                   f"All {checked} tag fields read match the PO.{note}", extracted, ai_decided=True)
+                   f"All {checked} tag fields read match the PO.{bar}{note}{checks}", extracted, ai_decided=True)
 
 
 def _ocr_match(db: Session, insp: Inspection, check: CheckDef, frame: bytes, q: dict,

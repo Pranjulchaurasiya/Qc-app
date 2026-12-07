@@ -73,11 +73,13 @@ def test_price_tag_shown_again_at_check_6_asks_for_the_taffeta_label(client, mon
 
 
 def test_price_tag_ean_differs_so_the_labels_do_not_match(client, monkeypatch):
-    vendor, iid, _ = _setup(client, monkeypatch, tag=TAG.replace(EAN, "11110009"))
+    # no barcode decoded from the photos (a decoded barcode would override the AI's reading, 2026-12-07), and a
+    # number several digits off the PO (one digit off is treated as a misread and shown again)
+    vendor, iid, _ = _setup(client, monkeypatch, decoded=(), tag=TAG.replace(EAN, "22229999"))
     _capture(client, vendor, iid, 2)
     _capture(client, vendor, iid, 6)
     c6 = _checks(client, iid)[6]
-    assert c6["status"] == "manual_review" and "Labels do not match: price tag EAN 11110009" in c6["reason"]
+    assert c6["status"] == "manual_review" and "Labels do not match: price tag EAN 22229999" in c6["reason"]
 
 
 def test_a_check_already_captured_is_not_overwritten(client, monkeypatch):
