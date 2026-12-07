@@ -469,6 +469,31 @@ function renderCheck(c, isOpen) {
   });
   return li;
 }
+/* hover over a photo / reference thumbnail: a large preview next to the mouse (user request 2026-12-07).
+   One listener for every strip, so thumbnails drawn later (5 s refresh) need nothing. Touch screens have no hover:
+   a tap still opens the full image. */
+(function hoverPreview() {
+  const box = $("#hover-preview"), big = box.querySelector("img"), cap = box.querySelector(".hover-cap");
+  const place = (ev) => {
+    const w = box.offsetWidth, h = box.offsetHeight, gap = 18;
+    let x = ev.clientX + gap, y = ev.clientY + gap;
+    if (x + w > innerWidth - 8) x = Math.max(8, ev.clientX - w - gap);   // flip left near the right edge
+    if (y + h > innerHeight - 8) y = Math.max(8, innerHeight - h - 8);
+    box.style.left = `${x}px`; box.style.top = `${y}px`;
+  };
+  document.addEventListener("mouseover", (ev) => {
+    const img = ev.target.closest?.(".evidence-strip img");
+    if (!img || !img.src || matchMedia("(hover: none)").matches) return;
+    big.onload = () => place(ev);   // size is known only once the picture has loaded
+    big.src = img.src;
+    cap.textContent = img.alt || "";
+    box.hidden = false;
+    place(ev);
+  });
+  document.addEventListener("mousemove", (ev) => { if (!box.hidden) place(ev); });
+  document.addEventListener("mouseout", (ev) => { if (ev.target.closest?.(".evidence-strip img")) box.hidden = true; });
+  document.addEventListener("scroll", () => { box.hidden = true; }, true);
+})();
 /* captured frames: fetched with the role header / token, cached as blob URLs so polling doesn't re-download */
 const thumbCache = new Map();
 function evidenceStrip(ids) {

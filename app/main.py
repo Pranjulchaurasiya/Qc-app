@@ -95,6 +95,8 @@ async def request_log(request: Request, call_next):
             response = JSONResponse({"detail": "Internal server error", "request_id": rid}, status_code=500)
         response.headers["X-Request-ID"] = rid
         path = request.url.path
+        if path.startswith("/app"):   # page files: always ask the server (cheap 304 via ETag), so an update shows on
+            response.headers["Cache-Control"] = "no-cache"   # the next reload, not an old cached copy (2026-12-07)
         if path.startswith("/api/"):   # skip static files and health probes to keep logs useful
             ms = round((time.perf_counter() - start) * 1000, 1)
             level = logging.WARNING if response.status_code >= 500 else logging.INFO
