@@ -36,12 +36,15 @@ CHECKLIST: tuple[CheckDef, ...] = (
     # 2026-12-03) - not the master carton.
     CheckDef(3, "Actual MC vs PO MC", Method.OCR_MATCH, False,
              "Show the barcode label close up so the PRODUCT line (MC) is readable.", po_field="mc"),
+    # Labels 4-6: "with some of the garment around it" so the anti-fraud check can see the label is on the garment of
+    # check 1 (user request 2026-12-07; services/integrity.py LABEL_CHECKS).
     CheckDef(4, "Main label", Method.VISUAL_COMPARE, False,
-             "Show the main label straight on, then its placement on the garment.", reference_kind="main_label"),
+             "Show the main label straight on, with some of the garment around it, then its placement on the garment.", reference_kind="main_label"),
     CheckDef(5, "Size label", Method.OCR_MATCH, False,
-             "Show the size label close up.", po_field="size", reference_kind="size_label"),
+             "Show the size label close up, with some of the garment around it.", po_field="size", reference_kind="size_label"),
     CheckDef(6, "Barcode / taffeta number as per PO", Method.BARCODE_MATCH, True,
-             "Show the taffeta label (the sewn-in fabric label with the taffeta number) close up. "
+             "Show the taffeta label (the sewn-in fabric label with the taffeta number) close up, with some of the "
+             "garment around it. "
              "The price tag was already shown at check 2."),
     CheckDef(7, "Trims as per sealer", Method.VISUAL_COMPARE, False,
              "Show buttons, trims and accessories close up.", reference_kind="sealer"),

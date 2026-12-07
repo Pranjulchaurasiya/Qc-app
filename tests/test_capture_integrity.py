@@ -172,3 +172,28 @@ def test_one_misread_character_is_unclear_not_an_alert():
     assert integrity.judge_code("K7P4", "K7R4") == "unclear"
     assert integrity.judge_code("K7P4", "AAAA") == "different"
     assert integrity.judge_code("K7P4", "none") == "missing"
+
+
+# ---- label close-ups (user request 2026-12-07) --------------------------------------------------------------------
+
+def test_label_with_no_fabric_visible_is_a_warning(client, monkeypatch):
+    insp, capture, check, seen = _start(client, monkeypatch, lambda seen: "SAME_GARMENT: unclear")
+    capture(1)
+    capture(6)
+    r = check(6)["integrity"]
+    assert r["level"] == "warn" and r["same_garment"] == "unclear" and "no fabric visible" in r["messages"][0]
+    assert "close-up of a label" in seen[-1].instruction          # the AI is told to judge the fabric around it
+
+
+def test_unclear_on_a_garment_check_stays_quiet(client, monkeypatch):
+    insp, capture, check, seen = _start(client, monkeypatch, lambda seen: "SAME_GARMENT: unclear")
+    capture(1)
+    capture(11)                                                     # print: no label, "can't tell" is not flagged
+    r = check(11)["integrity"]
+    assert r["level"] == "ok" and r["messages"] == [] and "close-up of a label" not in seen[-1].instruction
+
+
+def test_label_instructions_ask_for_some_of_the_garment():
+    from app.checklist import BY_NO
+    for no in integrity.LABEL_CHECKS:
+        assert "with some of the garment around it" in BY_NO[no].instruction

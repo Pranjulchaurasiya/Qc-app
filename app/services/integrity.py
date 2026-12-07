@@ -44,6 +44,9 @@ ANCHOR_CHECK = 1                      # the whole garment, flat
 # Checks whose photo shows the garment itself or something attached to it. The GSM cut-out, packing list, inner
 # pack, carton, pocketing and poly bag (10, 14, 15, 17, 18, 20) show no garment: nothing to compare.
 GARMENT_CHECKS = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 16, 19})
+# Label close-ups: a label alone can come from any garment, so "can't tell" here is a warning for QC, not silence
+# (user request 2026-12-07). The vendor is asked to keep some of the garment around the label in the photo.
+LABEL_CHECKS = frozenset({4, 5, 6})
 HASH_SIDE = 16                        # 16 x 16 = 256 bits
 # Two shots of the same scene (camera moved, garment touched) differ in far more bits; the same file re-encoded
 # or resized differs in a handful.
@@ -137,7 +140,7 @@ def _same(answer: str) -> str:
     return "yes" if a.startswith("yes") else "no" if a.startswith("no") else "unclear"
 
 
-def _messages(code: str, same: str, expected: str, seen: str) -> tuple[str, list[str]]:
+def _messages(code: str, same: str, expected: str, seen: str, label: bool = False) -> tuple[str, list[str]]:
     """(level, messages): alert = looks like another garment / session, warn = could not be confirmed."""
     level, msgs = "ok", []
     if code == "different":
@@ -152,6 +155,10 @@ def _messages(code: str, same: str, expected: str, seen: str) -> tuple[str, list
     if same == "no":
         level = "alert"
         msgs.append("Does not look like the garment shown at check 1 - possibly a different garment.")
+    elif same == "unclear" and label:
+        level = "alert" if level == "alert" else "warn"
+        msgs.append("Same garment not confirmed - no fabric visible around the label. QC to check it is on the "
+                    "garment of check 1.")
     return level, msgs
 
 
@@ -160,7 +167,7 @@ def _anchor(insp: Inspection) -> Evidence | None:
     return chk.evidence[-1] if chk is not None and chk.evidence else None
 
 
-def assess(expected: str, frame: bytes, anchor_frame: bytes | None) -> dict:
+def assess(expected: str, frame: bytes, anchor_frame: bytes | None, label: bool = False) -> dict:
     """One AI look at a capture: is it the garment of the anchor photo and, when a code is asked for
     (`expected`), is the code on it? No AI call when there is neither an anchor nor a code."""
     now = datetime.now(timezone.utc).isoformat()
@@ -172,7 +179,9 @@ def assess(expected: str, frame: bytes, anchor_frame: bytes | None) -> dict:
         ask += ("The first image is the same vendor's earlier photo of the whole garment. Is the garment (or the "
                 "garment the label / trim is attached to) in the live frame the SAME garment - same fabric, colour, "
                 "print and trims? Ignore lighting, angle and distance. Answer SAME_GARMENT: yes, no, or unclear "
-                "when too little of the garment is visible to tell. ")
+                "when too little of the garment is visible to tell. "
+                + ("The live frame is a close-up of a label: judge the fabric visible around the label; if there is "
+                   "none, answer unclear. " if label else ""))
         form.append("SAME_GARMENT: <yes / no / unclear>")
         good.append("it is the same garment")
     if expected:
@@ -189,7 +198,7 @@ def assess(expected: str, frame: bytes, anchor_frame: bytes | None) -> dict:
     seen = _field(r.observed_text, "CODE") if expected else ""
     code = judge_code(expected, seen) if expected else "skipped"
     same = _same(_field(r.observed_text, "SAME_GARMENT")) if anchor_frame is not None else "skipped"
-    level, msgs = _messages(code, same, expected, _norm(seen) or "nothing")
+    level, msgs = _messages(code, same, expected, _norm(seen) or "nothing", label)
     return {"level": level, "code": code, "code_seen": _norm(seen), "same_garment": same, "messages": msgs,
             "ai_reason": r.reason, "checked_at": now}
 
@@ -211,7 +220,8 @@ def check_now(session_factory, evidence_id: int) -> dict | None:
             return None
         db.rollback()   # hand the connection back: the AI call can take 5-40 s
 
-        result = {**assess(expected, frame, anchor_frame), "anchor_evidence_id": anchor_id}
+        result = {**assess(expected, frame, anchor_frame, label=check_no in LABEL_CHECKS),
+                  "anchor_evidence_id": anchor_id}
         ev = db.get(Evidence, evidence_id)
         if ev is None:
             return None
