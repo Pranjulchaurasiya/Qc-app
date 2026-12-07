@@ -201,7 +201,8 @@ body[data-role="vendor"] .checklist .check.current .check-title { font-weight: 6
 .qc-state.pass { color: var(--pass); } .qc-state.fail { color: var(--fail); } .qc-state.pending { color: var(--muted); }
 .qc-detail { border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 14px; }
 .qc-detail.empty { color: var(--muted); }
-.qc-detail-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; font-weight: 600; font-size: 16px; margin-bottom: 8px; }
+.qc-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px 10px; font-weight: 600; font-size: 16px; margin-bottom: 8px; }
+.qc-detail-head > span:first-child { flex: 1; min-width: 0; }   /* a long title wraps onto two lines; the buttons stay on the right */
 .qc-detail-head .crit { font-size: 12px; }
 .qc-media { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 .qc-cap { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
@@ -242,7 +243,7 @@ body[data-role="vendor"] .checklist .check.current .check-title { font-weight: 6
 .hover-preview img { display: block; max-width: min(520px, 60vw); max-height: 70vh; border-radius: 6px; background: #000; }
 .hover-cap { font-size: 12px; color: var(--muted); padding: 4px 2px 0; }
 .evidence-strip img { cursor: zoom-in; }
-.qc-head-right { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.qc-head-right { display: inline-flex; flex: none; align-items: center; gap: 8px; white-space: nowrap; }
 .qc-step { padding: 4px 10px; font-size: 13px; font-weight: 500; }
 
 /* geofence: vendor's location sharing line, and QC's location line above the checks */
@@ -254,3 +255,15 @@ body[data-role="vendor"] .checklist .check.current .check-title { font-weight: 6
 .qc-location.alert { background: var(--fail-bg); color: var(--fail); font-weight: 600; }
 .qc-location a { color: var(--brand); }
 .guide-box.cap-inside::after { bottom: 6px; }   /* a box that fills the picture: no room below it */
+
+/* QC's saved history (services/history.py) */
+.qc-history { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+.qc-history > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.qc-history-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 320px; overflow-y: auto; font-size: 13px; }
+.qc-history-list li { display: flex; gap: 10px; padding: 5px 2px; border-bottom: 1px dashed var(--line); }
+.qc-history-list .h-time { color: var(--muted); white-space: nowrap; width: 44px; flex: none; }
+.qc-history-list .h-text { flex: 1; min-width: 0; }
+.qc-history-list .h-detail { display: block; color: var(--muted); font-size: 12px; }
+.qc-history-list .h-pass .h-text { color: var(--pass); } .qc-history-list .h-fail .h-text,
+.qc-history-list .h-alert .h-text { color: var(--fail); } .qc-history-list .h-warn .h-text { color: var(--review); }
+@media (max-width: 520px) { .qc-detail-head { flex-wrap: wrap; } }   /* phone: too narrow for a title beside two buttons */

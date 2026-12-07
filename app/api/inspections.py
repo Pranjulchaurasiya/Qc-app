@@ -17,7 +17,7 @@ from app.core.database import get_db
 from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
 from app.schemas import (CheckOut, DecisionIn, FactoryLocationIn, InspectionCreate, InspectionOut, LocationIn, ResetIn,
                          ReviewIn, VideoTokenOut)
-from app.services import alerts, autopilot, geofence, integrity, jobs, po_data, rca, report, sample_features, storage, uploads, video
+from app.services import alerts, autopilot, geofence, history, integrity, jobs, po_data, rca, report, sample_features, storage, uploads, video
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence, reset_check
 from app.services.verification import CheckInputs, applicable_references, required_inputs
@@ -181,6 +181,14 @@ def submit_evidence(
     except EvidenceError as e:
         raise HTTPException(409 if "progress" in str(e) else 422, str(e))
     return _check_out(chk, insp)
+
+
+@router.get("/{insp_id}/history")
+def inspection_history(insp_id: int, db: Session = Depends(get_db),
+                       user: User = Depends(require(Role.QC, Role.APPROVER, Role.ADMIN))):
+    """QC's saved history of the inspection, newest first (services/history.py). Not for vendors: it carries the
+    AI's reasons and the anti-fraud flags."""
+    return history.build(db, get_inspection_for(db, insp_id, user))
 
 
 @router.post("/{insp_id}/location", status_code=204)

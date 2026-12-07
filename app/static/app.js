@@ -236,6 +236,9 @@ async function loadRefs() {
 }
 async function refresh(id) {
   S.insp = await api(`/inspections/${id || S.insp.id}`);
+  if (isReviewer()) {   // QC's saved history (not for vendors: it carries the AI's reasons)
+    try { S.history = await api(`/inspections/${S.insp.id}/history`); } catch { S.history = null; }
+  }
   renderInspection();
 }
 function renderInspection() {
@@ -263,6 +266,7 @@ function renderInspection() {
   // QC presses the same button to take the photo from the vendor's live camera; asking QC for help is vendor-only
   $("#btn-capture").textContent = isVendor() ? "Take photo" : "Take photo from vendor's camera";
   $("#btn-help").hidden = !isVendor();
+  $("#activity-card").hidden = isVendor();   // the vendor has the instruction and the last-photo line; the AI's reasons are QC's
   $("#btn-skip").textContent = isVendor() ? "Skip" : "Skip check";   // short words: three buttons fit one phone row
   $("#btn-help").textContent = "Ask QC";
   $("#progress-bar").style.width = `${(done / i.checks.length) * 100}%`;
@@ -357,12 +361,25 @@ function renderReview() {
   const detail = qcDetail(checkByNo(S.qcOpen ?? -1), live);
   // beside the live video: the open check right under "To decide", the folded lists after it
   box.replaceChildren(counts, qcLocation(), live ? el("div", { class: "qc-layout" }, queue, detail, folds)
-    : el("div", { class: "qc-layout" }, el("div", {}, queue, folds), detail));
+    : el("div", { class: "qc-layout" }, el("div", {}, queue, folds), detail), qcHistory(live));
 
   if (focused) {
     const input = $("#qc-comment");
     if (input) { input.focus(); input.setSelectionRange(...caret); }
   }
+}
+function qcHistory(live) {
+  // saved history of the inspection from the server: same for every QC user, kept after a reload
+  const items = S.history || [];
+  if (!items.length) return null;
+  const det = el("details", { class: "qc-history" }, el("summary", {}, `History: ${items.length} events`),
+    el("ol", { class: "qc-history-list" }, ...items.map((e) => el("li", { class: `h-${e.level || "none"}` },
+      el("span", { class: "h-time" }, new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })),
+      el("span", { class: "h-text" }, e.check_no ? el("b", {}, `${e.check_no} · `) : null, e.text,
+        e.detail ? el("span", { class: "h-detail" }, e.detail) : null)))));
+  det.open = S.qcFold?.history ?? !live;
+  det.addEventListener("toggle", () => { S.qcFold = S.qcFold || {}; S.qcFold.history = det.open; });
+  return det;
 }
 function qcLocation() {
   // where the vendor's phone is now vs the vendor's factory point (geofence)
@@ -865,8 +882,14 @@ function onAgentMessage(m, participant) {
       log(`Check ${m.check_no}: ${m.title}`);
       break;
     case "countdown":   // the photo countdown is for the vendor holding the garment; QC only gets a log line
-      if (isVendor()) { refocus(); countdown(m.seconds, "Hold it steady – photo in"); }
-      else log(`Check ${m.check_no ?? "-"}: taking the photo in ${m.seconds} s`);
+      if (isVendor()) {
+        refocus();
+        // then the AI looks at it (5-20 s): say so, so the screen does not look stuck; the result replaces it
+        countdown(m.seconds, "Hold it steady – photo in").then(() => flash("Photo taken – checking it…", "info", 60000));
+      } else {
+        log(`Check ${m.check_no ?? "-"}: taking the photo in ${m.seconds} s`);
+        setTimeout(() => flash(`Check ${m.check_no}: photo taken – AI is checking it…`, "info", 60000), m.seconds * 1000);
+      }
       break;
     case "waiting_for_input": flash("Enter the reading below, then keep it on camera", "info", 6000); break;
     case "reshow": flash(`Show again: ${m.reason}`, "warn", 5000); log(`Reshow check ${m.check_no}: ${m.reason}`); break;

@@ -336,7 +336,7 @@ class GeminiProvider:
                 resp = self.client.post(url, json=body, headers=headers)
             except httpx.TimeoutException:
                 if last:
-                    return f"AI did not answer within {settings.ai_timeout_s:g}s - verify manually."
+                    return f"AI too slow (no answer within {settings.ai_timeout_s:g}s) - QC to check the photo."
                 continue
             except httpx.HTTPError:
                 if last:

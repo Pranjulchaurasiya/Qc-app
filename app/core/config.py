@@ -35,8 +35,10 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""           # AI_PROVIDER=gemini; read from .env, sent only in a request header
     gemini_model: str = "gemini-3.8-flash"   # chosen on real design-8040 photos (2026-12-01)
     gemini_max_output_tokens: int = 8192   # includes the model's thinking; stops runaway answers
-    ai_timeout_s: float = 60.0         # per AI call; a hung call must not block the inspection
-    ai_max_retries: int = 2            # SDK retries on network errors, 429 and 5xx
+    # Per AI call; a hung call must not block the inspection. 25 s x (1 + 1 retry) = ~50 s at worst - with 60 s and
+    # 2 retries one photo waited 3 minutes (phone test 2026-12-07). A normal answer takes 5-20 s.
+    ai_timeout_s: float = 25.0
+    ai_max_retries: int = 1            # retries on network errors, timeouts, 429 and 5xx
     ai_confidence_threshold: float = 0.80
     # BRD section 10: add automated decisions only after validation against real inspections. While false,
     # an AI Pass / Fail is shown to QC as a suggestion (Manual Review). Rule-based results (barcode match,

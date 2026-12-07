@@ -199,6 +199,12 @@ def _looked(ai) -> bool:
     return not isinstance(ai, (MockProvider, NotConfiguredProvider))
 
 
+def _not_visible(r: AIResult, ai) -> bool:
+    """The AI looked and could not see the item -> the vendor shows it again. Not when the AI itself failed
+    (too slow, unreachable, error: reasons starting "AI ..."): asking again would only wait for it again."""
+    return r.verdict == "unsure" and _looked(ai) and not (r.reason or "").startswith("AI ")
+
+
 def _ai_status(r: AIResult) -> CheckStatus:
     return from_ai(r.verdict, r.confidence)
 
@@ -270,7 +276,7 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
             expected = f"Same shade as PPS{f' ({color})' if color else ''}"
             # A photo without the garment (a person, a desk, another object) is not evidence: show it again
             # (phone test 2026-12-07: a totally different photo only got "color difference not confirmed").
-            if r.verdict == "unsure" and _looked(ai):
+            if _not_visible(r, ai):
                 return _manual(expected, f"Reshow item: the garment is not clearly visible. {r.reason}".strip(),
                                **measured)
             if r.verdict == "fail" and any("different garment" in d.lower() for d in r.defects):
@@ -329,7 +335,7 @@ def _run_check(db: Session, insp: Inspection, check: CheckDef, frame: bytes, inp
             expected = "As per sealer" if ref else "No visible defects"
             extracted = {"ai": r.__dict__, **q}
             status, reason = _ai_status(r), r.reason
-            if r.verdict == "unsure" and _looked(ai):   # item not visible / not clear: the agent asks again
+            if _not_visible(r, ai):   # item not visible / not clear: the agent asks again
                 reason = f"Reshow item: {r.reason or 'not clearly visible'}"
             if features:
                 expected = "As per sample: " + "; ".join(f"{k.replace('_', ' ').title()} {v}" for k, v in features.items())

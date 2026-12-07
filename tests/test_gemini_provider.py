@@ -87,7 +87,7 @@ def test_retries_rate_limit_then_succeeds():
 def test_timeout_and_network_errors_say_so():
     t = GeminiProvider("k", FakeClient(httpx.ReadTimeout("x"), httpx.ReadTimeout("x"))).analyze(task())
     n = GeminiProvider("k", FakeClient(httpx.ConnectError("x"), httpx.ConnectError("x"))).analyze(task())
-    assert "did not answer" in t.reason and "unreachable" in n.reason
+    assert "too slow" in t.reason and "unreachable" in n.reason
 
 
 def test_root_cause_analysis():
