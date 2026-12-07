@@ -331,8 +331,15 @@ function renderReview() {
 function qcDetail(c, live) {
   if (!c) return el("div", { class: "qc-detail empty" }, "Nothing waiting for a decision.");
   const editable = ["in_progress", "submitted"].includes(S.insp.status);
+  // Next: open the following check (by number, back to 1 after 20). It only changes what QC looks at - it does not
+  // move the vendor's call (that is "Ask vendor for this check"), so the vendor's photo countdown is not restarted.
+  const nos = S.insp.checks.map((x) => x.check_no).sort((a, b) => a - b);
+  const nextNo = nos[(nos.indexOf(c.check_no) + 1) % nos.length];
+  const next = el("button", { class: "ghost small qc-next", title: `Open check ${nextNo}`,
+    onclick: (ev) => { ev.stopPropagation(); S.qcOpen = nextNo; renderReview(); } }, "Next check ›");
   const d = el("div", { class: "qc-detail" },
-    el("div", { class: "qc-detail-head" }, el("span", {}, `${c.check_no} · ${c.title}`), c.critical ? el("span", { class: "crit" }, "critical") : null));
+    el("div", { class: "qc-detail-head" }, el("span", {}, `${c.check_no} · ${c.title}`),
+      el("span", { class: "qc-head-right" }, c.critical ? el("span", { class: "crit" }, "critical") : null, next)));
   if (c.status === "pending") {
     d.append(el("div", { class: "small muted" }, "Not captured yet. ", el("b", {}, "Show: "), c.instruction));
     // the approved sample / SRM artwork is shown before the photo too, so QC knows what to look for on the video
