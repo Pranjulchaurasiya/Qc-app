@@ -225,7 +225,7 @@ function leaveInspection() {
   if (S.room) { S.room.disconnect(); S.room = null; }
   if (S.stream) { S.stream.getTracks().forEach((t) => t.stop()); S.stream = null; }
   const v = $("#cam"); if (v) v.srcObject = null;
-  $("#banner").hidden = true; $("#readings-form").hidden = true; $("#last-result").hidden = true; $("#guide-box").hidden = true; $("#flash").hidden = true; $("#zoom-row").hidden = true;
+  $("#banner").hidden = true; $("#readings-form").hidden = true; $("#last-result").hidden = true; $("#guide-box").hidden = true; S.guideNo = null; $("#flash").hidden = true; $("#zoom-row").hidden = true;
   $("#video-placeholder").hidden = false; $("#video-placeholder").textContent = "Camera off";
   S.insp = null; S.mode = null;
 }
@@ -415,8 +415,12 @@ function qcDetail(c, live) {
       c.observed_value ? el("div", {}, el("span", { class: "muted" }, "Read "), c.observed_value) : null,
       c.reason ? el("div", {}, el("span", { class: "muted" }, "Why "), c.reason) : null));
     if (c.ai_suggestion && c.status === "manual_review") {
-      d.append(el("div", { class: "qc-ai" }, el("b", {}, `AI suggests ${STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion}`),
-        c.confidence != null ? ` · ${Math.round(c.confidence * 100)}% sure` : ""));
+      // green box for an AI Pass, light red for an AI Fail, with a bar showing how sure the AI is (2026-12-07)
+      const pct = c.confidence != null ? Math.round(c.confidence * 100) : null;
+      d.append(el("div", { class: `qc-ai ${c.ai_suggestion}` },
+        el("div", {}, el("b", {}, `AI suggests ${STATUS_LABEL[c.ai_suggestion] || c.ai_suggestion}`), pct != null ? ` · ${pct}% sure` : ""),
+        pct != null ? el("div", { class: "qc-sure", role: "meter", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100,
+          "aria-label": `AI is ${pct}% sure` }, el("div", { class: "qc-sure-fill", style: `width: ${pct}%` })) : null));
     } else if (c.ai_status && c.ai_status !== c.status) {
       d.append(el("div", { class: "qc-ai" }, `System said ${STATUS_LABEL[c.ai_status]}; QC changed it to ${STATUS_LABEL[c.status]}.`));
     }
@@ -663,11 +667,46 @@ $("#srm-fetch").addEventListener("click", async () => {
 const firstPending = () => (S.insp.checks.find((c) => c.status === "pending") || {}).check_no ?? null;
 const checkByNo = (no) => S.insp.checks.find((c) => c.check_no === no);
 
+/* Guide box on the vendor's camera (user request 2026-12-07): its shape follows what the check needs - the whole
+   garment, a tall price tag, a sewn-in label, a small trim, a document - and it is drawn over the real camera
+   picture, not the whole black box (a phone held upright sends a tall picture with black bars beside it).
+   shape: [kind, aspect w/h or null, share of the picture], caption shown in the box. */
+const GUIDE = {
+  1: ["fill", null, 0.9, "Whole garment, flat"], 2: ["fit", 0.62, 0.8, "Price tag"], 3: ["fit", 0.62, 0.8, "Price tag – PRODUCT line"],
+  4: ["fit", 1.7, 0.75, "Main label"], 5: ["fit", 1.5, 0.6, "Size label"], 6: ["fit", 1.6, 0.75, "Taffeta label"],
+  7: ["fit", 1, 0.55, "Trim / button"], 8: ["fill", null, 0.85, "Garment on the scale + display"], 9: ["fill", null, 0.9, "Tape on the garment"],
+  10: ["fit", 1, 0.6, "GSM cut-out on the scale"], 11: ["fill", null, 0.85, "Print"], 12: ["fit", 1, 0.65, "Fabric close up"],
+  13: ["fit", 1, 0.7, "Embroidery / applique"], 14: ["fit", 0.72, 0.9, "Packing list"], 15: ["fill", null, 0.85, "Inner pack"],
+  16: ["fill", null, 0.9, "Whole garment, flat"], 17: ["fill", null, 0.85, "Carton marking"], 18: ["fit", 1, 0.6, "Pocketing + tag"],
+  19: ["fit", 0.4, 0.8, "Zip"], 20: ["fill", null, 0.85, "Poly bag print"],
+};
+function placeGuide() {
+  const box = $("#guide-box"), v = $("#cam"), wrap = box.parentElement;
+  const g = S.guideNo != null ? GUIDE[S.guideNo] : null;
+  if (!g || !v || !v.videoWidth || !v.videoHeight || $("#video-placeholder").hidden === false) { box.hidden = true; return; }
+  // where the camera picture really is inside the box (object-fit: contain)
+  const W = wrap.clientWidth, H = wrap.clientHeight, k = Math.min(W / v.videoWidth, H / v.videoHeight);
+  const pw = v.videoWidth * k, ph = v.videoHeight * k, px = (W - pw) / 2, py = (H - ph) / 2;
+  const [kind, aspect, share, caption] = g;
+  let w, h;
+  if (kind === "fill") { w = pw * share; h = ph * share; }
+  else {   // a shape of its own: as big as `share` of the picture allows
+    w = Math.min(pw * share, ph * share * aspect); h = w / aspect;
+  }
+  Object.assign(box.style, { left: `${px + (pw - w) / 2}px`, top: `${py + (ph - h) / 2}px`, width: `${w}px`, height: `${h}px` });
+  box.dataset.cap = caption;
+  box.classList.toggle("cap-inside", kind === "fill" || py + (ph + h) / 2 + 26 > H);
+  box.hidden = false;
+}
+addEventListener("resize", () => placeGuide());
+$("#cam").addEventListener("loadedmetadata", () => placeGuide());
+$("#cam").addEventListener("resize", () => placeGuide());   // the phone was turned, or the stream changed size
 function setBanner(no, title, text) {
   $("#banner").hidden = no === null;
   const step = typeof no === "number" && S.insp;
   $("#banner-no").textContent = isVendor() && step ? `Check ${no} of ${S.insp.checks.length}` : (no ?? "");
-  $("#guide-box").hidden = !(isVendor() && step && S.mode && S.mode !== "closed");
+  S.guideNo = isVendor() && step && S.mode && S.mode !== "closed" ? no : null;
+  placeGuide();
   $("#banner-title").textContent = title || "";
   // Close-up checks: a phone cannot focus nearer than ~10-15 cm - closer makes it blurrier, not bigger
   const tip = isVendor() && /close up/i.test(text || "") ? "  Hold it about 15 cm away – use Zoom or tap the video to focus." : "";
@@ -767,14 +806,14 @@ async function startLive(tok) {
   room.on(LK.RoomEvent.TrackSubscribed, (track, pub, participant) => {
     if (track.kind === "video" && participant.identity.startsWith("vendor-") && !isVendor()) {
       pub.setVideoQuality(LK.VideoQuality.HIGH);
-      track.attach($("#cam")); $("#video-placeholder").hidden = true;
+      track.attach($("#cam")); $("#video-placeholder").hidden = true; placeGuide();
     } else if (track.kind === "audio") {
       const a = track.attach(); a.hidden = true; document.body.append(a);
     }
   });
   room.on(LK.RoomEvent.LocalTrackPublished, (pub) => {
     if (pub.track && pub.track.kind === "video") {
-      pub.track.attach($("#cam")); $("#video-placeholder").hidden = true;
+      pub.track.attach($("#cam")); $("#video-placeholder").hidden = true; placeGuide();
       setupCameraControls();
     }
   });
@@ -930,7 +969,7 @@ async function openLocalCamera() {
     // "exact" makes phones really switch; fall back to "ideal" on devices with only one camera
     S.stream = await navigator.mediaDevices.getUserMedia(video({ exact: S.facing }))
       .catch(() => navigator.mediaDevices.getUserMedia(video({ ideal: S.facing })));
-    $("#cam").srcObject = S.stream; $("#video-placeholder").hidden = true;
+    $("#cam").srcObject = S.stream; $("#video-placeholder").hidden = true; placeGuide();
     await setupCameraControls();
   } catch (e) { toast(`Camera: ${e.message}`); $("#video-placeholder").textContent = "Camera blocked – allow camera access"; }
 }
