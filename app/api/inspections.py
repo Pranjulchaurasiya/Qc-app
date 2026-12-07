@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.agent.runner import latest_job, request_agent
 from app.api.deps import current_user, get_inspection_for, get_po_for, inspection_load, require
@@ -15,8 +15,9 @@ from app.checklist import BY_NO, CHECKLIST, SHOWN_REFERENCES, TAG_CHECKS
 from app.core.config import settings
 from app.core.database import get_db
 from app.models import CheckDocument, CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, PurchaseOrder, Role, User
-from app.schemas import CheckOut, DecisionIn, InspectionCreate, InspectionOut, ResetIn, ReviewIn, VideoTokenOut
-from app.services import alerts, autopilot, integrity, jobs, po_data, rca, report, sample_features, storage, uploads, video
+from app.schemas import (CheckOut, DecisionIn, FactoryLocationIn, InspectionCreate, InspectionOut, LocationIn, ResetIn,
+                         ReviewIn, VideoTokenOut)
+from app.services import alerts, autopilot, geofence, integrity, jobs, po_data, rca, report, sample_features, storage, uploads, video
 from app.services.decision import summarize
 from app.services.evidence import EvidenceError, record_evidence, reset_check
 from app.services.verification import CheckInputs, applicable_references, required_inputs
@@ -45,7 +46,9 @@ def _out(insp: Inspection, with_rca: bool = True) -> InspectionOut:
     po = insp.po
     return InspectionOut.model_validate(insp).model_copy(update={
         "po_number": po.po_number, "asn_number": po.asn_number, "article_number": po_data.codes_for(po, insp.size).article_number,
-        "vendor_code": po.vendor_code, "session_code": integrity.code_for(insp), "progress": s["progress"], "summary": s["state"],
+        "vendor_code": po.vendor_code, "session_code": integrity.code_for(insp),
+        "location": geofence.for_inspection(object_session(insp), insp) if object_session(insp) else None,
+        "progress": s["progress"], "summary": s["state"],
         "checks": [_check_out(c, insp, with_rca) for c in insp.checks]})
 
 
@@ -178,6 +181,40 @@ def submit_evidence(
     except EvidenceError as e:
         raise HTTPException(409 if "progress" in str(e) else 422, str(e))
     return _check_out(chk, insp)
+
+
+@router.post("/{insp_id}/location", status_code=204)
+def share_location(insp_id: int, body: LocationIn, db: Session = Depends(get_db), user: User = Depends(require(Role.VENDOR))):
+    """The vendor's phone sends its location while the inspection is open (geofence). Kept as the latest fix;
+    every capture stores the fix it was taken with."""
+    insp = get_inspection_for(db, insp_id, user)
+    if insp.status != InspectionStatus.IN_PROGRESS:
+        raise HTTPException(409, "Inspection is not in progress")
+    now = datetime.now(timezone.utc).isoformat()
+    insp.vendor_geo = ({"lat": body.lat, "lng": body.lng, "accuracy": body.accuracy, "at": now} if body.lat is not None
+                       else {"reason": body.reason.strip() or "location not shared", "at": now})
+    db.commit()
+
+
+@router.post("/{insp_id}/factory-location", response_model=InspectionOut)
+def confirm_factory_location(insp_id: int, body: FactoryLocationIn | None = None, db: Session = Depends(get_db),
+                             user: User = Depends(require(Role.QC, Role.APPROVER, Role.ADMIN))):
+    """Save the vendor's factory point: QC confirms the location this inspection was taken at, or an admin
+    gives the coordinates. Later inspections of the vendor are checked against it."""
+    insp = get_inspection_for(db, insp_id, user)
+    body = body or FactoryLocationIn()
+    if body.lat is not None and body.lng is not None:
+        if user.role != Role.ADMIN:
+            raise HTTPException(403, "Only an admin can type a factory location; QC confirms the vendor's location")
+        lat, lng, source = body.lat, body.lng, "admin"
+    else:
+        fix = insp.vendor_geo or {}
+        if fix.get("lat") is None:
+            raise HTTPException(409, "The vendor's phone has not shared a location for this inspection")
+        lat, lng, source = fix["lat"], fix["lng"], "qc_confirmed"
+    geofence.set_site(db, insp.po.vendor_code, lat, lng, body.radius_m, user.id, source, insp.id)
+    db.commit()
+    return _out(insp)
 
 
 @router.post("/{insp_id}/submit", response_model=InspectionOut)

@@ -177,6 +177,7 @@ async function openInspection(id) {
   $("#vendor-controls").hidden = !live || !(isVendor() || S.role === "qc");
   $("#btn-camera").hidden = !isVendor();
   $("#ref-upload").hidden = !(S.role === "qc" || S.role === "admin");
+  if (live && isVendor()) startGeo();   // geofence: where the phone is while the photos are taken
   if (live) await connectVideo();
   else { S.mode = "closed"; $("#mode-chip").textContent = "Inspection closed"; $("#video-placeholder").textContent = "Inspection closed – see checklist and report"; }
   S.poll = setInterval(() => {
@@ -184,8 +185,43 @@ async function openInspection(id) {
     if (JSON.stringify(S.refs || {}).includes('"features_status":"pending"')) loadRefs();   // AI still reading the sample
   }, 5000);
 }
+/* ---------------- geofence: the vendor's phone shares its location (user request 2026-12-07) ----------------
+   One "Allow" in the browser. Sent when it first arrives, then at most every 30 s (sooner after a move of 25 m+).
+   Each photo is stored with the latest location and compared with the factory point on the server. */
+function startGeo() {
+  stopGeo();
+  const box = $("#geo-status");
+  const say = (ok, text) => { box.hidden = false; box.className = `geo-status ${ok ? "ok" : "warn"}`; box.textContent = text; };
+  if (!navigator.geolocation) { say(false, "This phone cannot share its location."); sendGeo({ reason: "not supported by the browser" }); return; }
+  let last = null;
+  S.geoWatch = navigator.geolocation.watchPosition((p) => {
+    const fix = { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: Math.round(p.coords.accuracy) };
+    const moved = last && geoDistance(last, fix) > 25;
+    if (!last || moved || Date.now() - last.t > 30000) { last = { ...fix, t: Date.now() }; sendGeo(fix); }
+    say(true, "✓ Location shared with QC");
+  }, (e) => {
+    const why = { 1: "permission denied", 2: "position unavailable", 3: "timed out" }[e.code] || "error";
+    say(false, `Location not shared (${why}). Allow location for this site so QC can confirm you are at the factory.`);
+    sendGeo({ reason: why });
+  }, { enableHighAccuracy: true, maximumAge: 30000, timeout: 20000 });
+}
+function stopGeo() {
+  if (S.geoWatch != null && navigator.geolocation) navigator.geolocation.clearWatch(S.geoWatch);
+  S.geoWatch = null;
+  $("#geo-status").hidden = true;
+}
+function geoDistance(a, b) {   // metres, good enough for "did the phone move"
+  const r = 6371000, rad = Math.PI / 180;
+  const x = (b.lng - a.lng) * rad * Math.cos(((a.lat + b.lat) / 2) * rad), y = (b.lat - a.lat) * rad;
+  return Math.sqrt(x * x + y * y) * r;
+}
+function sendGeo(body) {
+  if (!S.insp || S.insp.status !== "in_progress") return;
+  api(`/inspections/${S.insp.id}/location`, { method: "POST", json: body }).catch(() => {});
+}
 function leaveInspection() {
   clearInterval(S.poll); S.poll = null;
+  stopGeo();
   if (S.room) { S.room.disconnect(); S.room = null; }
   if (S.stream) { S.stream.getTracks().forEach((t) => t.stop()); S.stream = null; }
   const v = $("#cam"); if (v) v.srcObject = null;
@@ -320,7 +356,7 @@ function renderReview() {
   }
   const detail = qcDetail(checkByNo(S.qcOpen ?? -1), live);
   // beside the live video: the open check right under "To decide", the folded lists after it
-  box.replaceChildren(counts, live ? el("div", { class: "qc-layout" }, queue, detail, folds)
+  box.replaceChildren(counts, qcLocation(), live ? el("div", { class: "qc-layout" }, queue, detail, folds)
     : el("div", { class: "qc-layout" }, el("div", {}, queue, folds), detail));
 
   if (focused) {
@@ -328,6 +364,25 @@ function renderReview() {
     if (input) { input.focus(); input.setSelectionRange(...caret); }
   }
 }
+function qcLocation() {
+  // where the vendor's phone is now vs the vendor's factory point (geofence)
+  const g = S.insp.location;
+  if (!g) return null;
+  const map = g.lat != null ? el("a", { href: `https://maps.google.com/?q=${g.lat},${g.lng}`, target: "_blank", rel: "noopener" }, "Map") : null;
+  const text = { at_factory: `✓ ${g.message}`, away: `⚠ Vendor is away from the factory: ${g.message}`,
+    not_shared: `⚠ ${g.message}`, stale: `⚠ ${g.message}`, no_site: g.message }[g.state] || g.message;
+  const confirm = (g.state === "no_site" || g.state === "away") && g.lat != null && ["in_progress", "submitted"].includes(S.insp.status)
+    ? el("button", { class: "ghost small", onclick: async () => {
+        const away = g.state === "away";
+        if (!confirm_(away ? "Replace the saved factory location with where the vendor is now? Later inspections are checked against it."
+          : "Save where the vendor is now as this vendor's factory location? Later inspections are checked against it.")) return;
+        try { S.insp = await api(`/inspections/${S.insp.id}/factory-location`, { method: "POST", json: {} }); renderInspection(); log("Factory location saved"); }
+        catch (e) { toast(e.message); }
+      } }, g.state === "away" ? "Use this as factory location" : "Confirm as factory location")
+    : null;
+  return el("div", { class: `qc-location ${g.level}` }, el("span", {}, text), map, confirm);
+}
+const confirm_ = (msg) => window.confirm(msg);
 function qcDetail(c, live) {
   if (!c) return el("div", { class: "qc-detail empty" }, "Nothing waiting for a decision.");
   const editable = ["in_progress", "submitted"].includes(S.insp.status);
@@ -368,7 +423,8 @@ function qcDetail(c, live) {
     if (c.integrity) {
       const bad = c.integrity.level !== "ok";
       d.append(el("div", { class: `qc-integrity ${c.integrity.level}` }, bad ? `⚠ ${c.integrity.messages.join(" ")}`
-        : c.integrity.same_garment === "yes" ? "✓ Same garment as check 1, new photo" : "✓ New photo"));
+        : (c.integrity.same_garment === "yes" ? "✓ Same garment as check 1, new photo" : "✓ New photo")
+          + (c.integrity.geo?.state === "at_factory" ? " · at the factory" : "")));
     }
     if (c.corrective_action) d.append(el("div", { class: "small" }, el("span", { class: "muted" }, "Corrective action "), c.corrective_action));
     if (c.reviewer_comment) d.append(el("div", { class: "small" }, el("span", { class: "muted" }, "QC comment "), c.reviewer_comment));

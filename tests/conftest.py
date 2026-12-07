@@ -26,6 +26,7 @@ os.environ["ANTHROPIC_API_KEY"] = ""
 # a real inspection - and its DB polling made test_performance's query counts flaky). Tests that need LiveKit set
 # fake keys themselves.
 os.environ["AGENT_RUNNER"] = "off"
+os.environ["GEOFENCE_ENABLED"] = "false"   # on in tests/test_geofence.py only, so other tests need no location
 os.environ["LIVEKIT_URL"] = ""
 os.environ["LIVEKIT_API_KEY"] = ""
 os.environ["LIVEKIT_API_SECRET"] = ""

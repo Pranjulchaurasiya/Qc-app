@@ -314,6 +314,7 @@ class InspectionOut(ORM):
     decided_at: datetime | None
     decision_note: str
     session_code: str = ""   # only set when the vendor must show it on a slip (SESSION_CODE_REQUIRED)
+    location: dict | None = None   # geofence: the vendor's latest location vs the factory (services/geofence.py)
     progress: str = ""
     summary: str = ""
     checks: list[CheckOut] = []
@@ -323,6 +324,27 @@ class ReviewIn(BaseModel):
     status: Literal["pass", "fail", "manual_review"]
     comment: str = ""
     corrective_action: str = ""
+
+
+class LocationIn(BaseModel):
+    """The vendor phone's location (browser geolocation), or why it is not shared."""
+    lat: float | None = Field(None, ge=-90, le=90)
+    lng: float | None = Field(None, ge=-180, le=180)
+    accuracy: float | None = Field(None, ge=0, le=100_000)
+    reason: str = Field("", max_length=200)   # e.g. "permission denied", when lat / lng are empty
+
+    @model_validator(mode="after")
+    def _both_or_none(self):
+        if (self.lat is None) != (self.lng is None):
+            raise ValueError("lat and lng go together")
+        return self
+
+
+class FactoryLocationIn(BaseModel):
+    """QC / admin: save the factory point. Empty lat / lng = the inspection's latest vendor location."""
+    lat: float | None = Field(None, ge=-90, le=90)
+    lng: float | None = Field(None, ge=-180, le=180)
+    radius_m: float | None = Field(None, ge=50, le=5000)
 
 
 class ResetIn(BaseModel):

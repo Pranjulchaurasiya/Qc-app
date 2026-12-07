@@ -143,11 +143,27 @@ class Inspection(Base):
     # Random code for a slip in every photo - only asked for when SESSION_CODE_REQUIRED=true
     # (services/integrity.py). "" = inspection started before session codes existed.
     session_code: Mapped[str] = mapped_column(String(8), default="", server_default="")
+    # Latest location from the vendor's phone (services/geofence.py): {lat, lng, accuracy, at} or {reason, at}
+    vendor_geo: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
     po: Mapped[PurchaseOrder] = relationship()
     checks: Mapped[list["CheckResult"]] = relationship(
         back_populates="inspection", cascade="all, delete-orphan", order_by="CheckResult.check_no"
     )
+
+
+class VendorSite(Base):
+    """The factory point of a vendor for the geofence (services/geofence.py). Confirmed by QC from an inspection,
+    or set by an admin."""
+    __tablename__ = "vendor_sites"
+    vendor_code: Mapped[str] = mapped_column(String(32), primary_key=True)
+    lat: Mapped[float] = mapped_column(Float)
+    lng: Mapped[float] = mapped_column(Float)
+    radius_m: Mapped[float] = mapped_column(Float)
+    source: Mapped[str] = mapped_column(String(32), default="", server_default="")   # qc_confirmed | admin
+    set_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    from_inspection_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CheckResult(Base):

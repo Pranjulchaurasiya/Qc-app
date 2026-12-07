@@ -245,20 +245,31 @@ def latest(chk: CheckResult) -> dict | None:
     if not chk.evidence:
         return None
     extracted = chk.evidence[-1].extracted or {}
-    ai, reused = extracted.get("integrity"), extracted.get("reused")
-    if ai is None and reused is None:
+    ai, reused, geo = extracted.get("integrity"), extracted.get("reused"), extracted.get("geo")
+    if ai is None and reused is None and geo is None:
         return None
     out = dict(ai or {"level": "ok", "code": "skipped", "same_garment": "pending", "messages": []})
+    out["messages"] = list(out.get("messages") or [])
     if reused:
         out["level"] = "alert"
         out["reused"] = reused
         out["messages"] = [f"Almost the same picture as a photo of inspection #{reused['inspection_id']} "
-                           f"(check {reused['check_no']}) - possibly a reused photo."] + list(out["messages"])
+                           f"(check {reused['check_no']}) - possibly a reused photo."] + out["messages"]
+    if geo:   # where the phone was (services/geofence.py); "no factory point yet" is shown but not a flag
+        out["geo"] = geo
+        if geo.get("level") in ("warn", "alert"):
+            out["messages"].append(geo["message"])
+            if geo["level"] == "alert" or out["level"] == "ok":
+                out["level"] = geo["level"]
     return out
 
 
 def blocks_autopilot(insp: Inspection) -> str | None:
     """Why the system must not approve this inspection by itself, or None. A check QC has reviewed is QC's call."""
+    for chk in insp.checks:   # geofence: away / not shared / no factory point confirmed yet
+        geo = (chk.evidence[-1].extracted or {}).get("geo") if chk.reviewer_id is None and chk.evidence else None
+        if geo and geo.get("state") != "at_factory":
+            return f"location of check {chk.check_no}: {geo.get('message') or geo.get('state')} - QC must decide"
     if not settings.integrity_check_enabled:
         return None
     ai = enabled()

@@ -238,3 +238,12 @@ body[data-role="vendor"] .checklist .check.current .check-title { font-weight: 6
 .evidence-strip img { cursor: zoom-in; }
 .qc-head-right { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .qc-step { padding: 4px 10px; font-size: 13px; font-weight: 500; }
+
+/* geofence: vendor's location sharing line, and QC's location line above the checks */
+.geo-status { font-size: 13px; padding: 0 2px 10px; color: var(--muted); }
+.geo-status.ok { color: var(--pass); } .geo-status.warn { color: var(--review); }
+.qc-location { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; margin: -2px 0 10px;
+  padding: 7px 10px; border-radius: 8px; background: var(--pending-bg); }
+.qc-location.ok { color: var(--text); } .qc-location.warn { background: var(--review-bg); color: var(--review); }
+.qc-location.alert { background: var(--fail-bg); color: var(--fail); font-weight: 600; }
+.qc-location a { color: var(--brand); }

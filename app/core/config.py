@@ -50,6 +50,12 @@ class Settings(BaseSettings):
     # Also ask the vendor to keep the inspection's code on a slip in every photo. Off: it is extra work for
     # the vendor on every photo (user, 2026-12-05). Turn on only where a vendor is not trusted.
     session_code_required: bool = False
+    # Geofence (services/geofence.py): the vendor's phone shares its location; each capture is compared with the
+    # vendor's factory point. Radius in metres (the phone's own GPS accuracy is added); a fix older than
+    # GEOFENCE_STALE_SECONDS counts as "not shared".
+    geofence_enabled: bool = True
+    geofence_radius_m: float = 300.0
+    geofence_stale_seconds: int = 300
     # After the pilot, switch AI decisions on one check at a time, e.g. "2,3,5" (see the AI-vs-QC agreement report).
     ai_auto_decide_checks: str = ""
     # Pilot report: a check is "ready" for automatic decisions at this many QC-confirmed samples and agreement,

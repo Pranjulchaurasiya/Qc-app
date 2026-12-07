@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.checklist import BY_NO
 from app.models import CheckResult, CheckStatus, Evidence, Inspection, InspectionStatus, User
-from app.services import alerts, integrity, jobs, rca, storage
+from app.services import alerts, geofence, integrity, jobs, rca, storage
 from app.services.verification import CheckInputs, Outcome, release_connection, run_check
 
 
@@ -103,6 +103,7 @@ def _record(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: 
     _ = (po.suppliers, po.shipments)
     if check_no == TAFFETA_CHECK and inputs.tag_read is None:
         inputs = dataclasses.replace(inputs, tag_read=_price_tag_read(insp))   # compare the two labels
+    geo = geofence.snapshot(db, insp)   # where the vendor's phone was when this photo was taken
     release_connection(db)
     try:
         outcome = run_check(db, insp, BY_NO[check_no], frame, inputs)
@@ -149,6 +150,8 @@ def _record(db: Session, insp: Inspection, check_no: int, frame: bytes, inputs: 
     reused = integrity.find_reused(db, insp, signature)   # almost the same picture as in another inspection?
     if reused:
         extracted["reused"] = reused
+    if geo is not None:
+        extracted["geo"] = geo
     ev = Evidence(file_path=path, extracted=extracted, phash=signature)
     chk.evidence.append(ev)
     db.flush()                           # ev.id for the job
